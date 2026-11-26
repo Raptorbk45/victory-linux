@@ -89,6 +89,16 @@ impl Slots {
 /// lists were translated by threads of ours: half of what those did, two
 /// thirds of the heaps' records and half of the pass over the buffer views
 /// (profile thin-2).
+/// The host descriptor views made in a frame (the misses of the `Made`
+/// cache and the per-draw table views): how many `Create*View` went to the
+/// host. Printed once a frame to see whether descriptor caching is the wall.
+pub(crate) static VIEWS_CREATED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// [`VIEWS_CREATED`] since the last call, and resets it.
+pub(crate) fn take_views_created() -> u64 {
+    VIEWS_CREATED.swap(0, std::sync::atomic::Ordering::Relaxed)
+}
+
 struct Made {
     keys: Vec<std::sync::atomic::AtomicU64>,
     locks: Box<[Mutex<()>]>,
@@ -3156,6 +3166,7 @@ impl HostHeap {
     /// size, whose reads past it return zeros instead of reaching whatever
     /// the host placed after the buffer.
     pub(crate) fn raw_at(&self, index: u32, buffer: &ID3D12Resource, offset: u64, len: u64) {
+        VIEWS_CREATED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let Some(host) = host() else { return };
         let elements = (len / 4).clamp(1, u64::from(u32::MAX)) as u32;
         let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
@@ -3185,6 +3196,7 @@ impl HostHeap {
     /// Makes slot `index` (a dynamic one) a raw buffer view that reads
     /// zeros.
     pub(crate) fn null_raw_at(&self, index: u32) {
+        VIEWS_CREATED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         null_buffer_view(self.at(index));
         self.put(index);
         self.clear_twin(index);
@@ -3196,6 +3208,7 @@ impl HostHeap {
     /// root UAV with a size, whose accesses past it do nothing instead of
     /// reaching whatever the host placed after the buffer.
     pub(crate) fn raw_uav_at(&self, index: u32, buffer: &ID3D12Resource, offset: u64, len: u64) {
+        VIEWS_CREATED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let Some(host) = host() else { return };
         let elements = (len / 4).clamp(1, u64::from(u32::MAX)) as u32;
         let desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
@@ -3228,6 +3241,7 @@ impl HostHeap {
     /// Makes slot `index` (a dynamic one) a raw unordered access view of
     /// nothing: reads give zeros, writes are dropped.
     pub(crate) fn null_raw_uav_at(&self, index: u32) {
+        VIEWS_CREATED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let Some(host) = host() else { return };
         let desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
             Format: DXGI_FORMAT_R32_TYPELESS,
@@ -3321,6 +3335,7 @@ impl HostHeap {
     /// null one. Whether the twin was made (`false`: the caller copies the
     /// bytes as before).
     pub(crate) fn constant_raw_at(&self, index: u32, buffer: &ID3D12Resource, gpu: u64, size: u32) -> bool {
+        VIEWS_CREATED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let Some(host) = host() else { return false };
         let Some(twin) = self.twin(index) else { return false };
         // SAFETY: a live buffer.

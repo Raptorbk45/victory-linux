@@ -9315,6 +9315,12 @@ impl Meter {
                 }
             }
             {
+                let views_created = crate::descriptor::host::take_views_created() as f64 / frames;
+                tracing::info!(
+                    "host descriptor views made per frame (Create*View misses): {views_created:.0}"
+                );
+            }
+            {
                 let [copies, joined] = [0, 1].map(|i| COPIES_JOINED[i].swap(0, Ordering::Relaxed) as f64 / frames);
                 if copies > 0.0 {
                     tracing::info!(
