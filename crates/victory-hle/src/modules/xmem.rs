@@ -133,7 +133,11 @@ pub extern "system" fn XMemVirtualAlloc(
         // The GPU side copies only the pages the title wrote since its last
         // copy (`victory_gpu`, decision 0007); placeholders cannot be
         // watched (their physical-page views are copied whole).
-        if kind & MEM_RESERVE_PLACEHOLDER == 0 {
+        // The 32-bit graphics heap is read in place by the GPU
+        // (VICTORY_PORT_CONSTANTS=1): RADV refuses to import write-watched
+        // pages, so leave them unwatched and let the in-place path open the
+        // heap on the address directly.
+        if kind & MEM_RESERVE_PLACEHOLDER == 0 && flags & ADDRESS_32BIT == 0 {
             kind |= MEM_WRITE_WATCH;
         }
     }

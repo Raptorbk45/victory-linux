@@ -188,7 +188,16 @@ pub(crate) fn place_in(device: &ID3D12Device, start: u64, len: u64) -> Result<Pl
 /// a view of ours of the same pages.
 fn open_region(device: &ID3D12Device, at: u64, end: u64) -> Result<Region, (usize, String)> {
     let Some((first, bytes, section, offset)) = stretch(at as usize, (end - at) as usize) else {
-        return Err((3, format!("not one stretch of a section: {:?}", cover(at as usize, (end - at) as usize))));
+        // Not a section: anonymous private memory (the 32-bit heap, unwatched).
+        // Open the heap on the address directly.
+        let aligned = at & !(K64 - 1);
+        let n = (end - aligned).next_multiple_of(K64);
+        if !crate::inplace::private_whole(aligned as usize, n as usize) {
+            return Err((3, "not one stretch of a section nor private memory committed whole".to_owned()));
+        }
+        let heap = crate::inplace::open(device, crate::inplace::From::Region(aligned as usize))
+            .map_err(|e| (5, format!("refused by the host: {e}")))?;
+        return Ok(Region { start: aligned, end: aligned + n, heap });
     };
     // The whole stretch below 4 GiB (kept to what may be ported: the next buffer
     // in it finds the region made). Above 4 GiB, open only the requested buffer's
