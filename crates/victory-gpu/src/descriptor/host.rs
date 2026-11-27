@@ -3633,6 +3633,11 @@ impl HostHeap {
                 self.keep(index, None);
             } else {
                 let kept = make_twinned(&view, self.at(index), self.twin(index));
+                // A texture the card had no memory for: the slot is not
+                // noted as made from this record, so the next ask makes it
+                // again (it kept its null view for good, #256).
+                let retry = kept.is_none()
+                    && matches!(&view, View::Shader(resource, _) if crate::resource::retrying(*resource as crate::object::This));
                 if kept.is_none() {
                     if !self.sampler {
                         self.put_null_for(index, &view);
@@ -3642,7 +3647,11 @@ impl HostHeap {
                 }
                 self.twin_made(index, kept.is_some() && twinned(&view));
                 self.keep(index, kept.flatten());
-                self.quick_is(index, key);
+                if retry {
+                    self.made.set(index, 0);
+                } else {
+                    self.quick_is(index, key);
+                }
             }
             drop(held);
             self.unmake_stale(index, stale);
