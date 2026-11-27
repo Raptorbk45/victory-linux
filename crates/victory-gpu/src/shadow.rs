@@ -2082,7 +2082,16 @@ const KERNEL_PAGE: usize = 4096;
 /// all sent, 28 of 72 MB over the bus in all (run submit-2). Only pages a
 /// landing was noted in are compared, 4 KiB at a time: a page that is not the
 /// same goes up whole, as before, and so does every other.
+///
+/// Under Wine (Proton) it is off unless `VICTORY_LAND_ECHO` is set: with it on,
+/// two characters of a cutscene lost their facial skin (slaktarn #59).
 fn land_echo() -> bool {
+    // Under Wine (Proton) off unless asked for: with it on, characters lost
+    // their facial skin (slaktarn #59). `VICTORY_LAND_ECHO=1` turns it on there.
+    static WINE_OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *WINE_OFF.get_or_init(|| std::env::var_os("VICTORY_LAND_ECHO").is_none() && crate::port::on_wine()) {
+        return false;
+    }
     crate::toggled!("VICTORY_LAND_ECHO")
 }
 
