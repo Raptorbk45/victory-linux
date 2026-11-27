@@ -671,8 +671,8 @@ fn spawn_worker(screens_only: bool) -> bool {
         .name(format!("victory-pipelines-{slot}"))
         // The host driver compiles on this thread: vkd3d-proton's DXIL to
         // SPIR-V recursion can pass the default 2 MiB (Wine, RADV).
-        // Reserved, not committed.
-        .stack_size(64 << 20)
+        // 256 MiB reserved, not committed.
+        .stack_size(victory_shader::emit::PIPELINE_STACK)
         .spawn(move || {
             WORKER_SLOT.set(slot);
             // Below the title's own threads (loading, recording),
