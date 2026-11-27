@@ -2044,9 +2044,12 @@ fn open_faulted(at: usize) -> (usize, std::time::Duration) {
     if !port_guard() {
         let g = guards();
         let waited = began.elapsed();
+        let aliased = g.aliased.contains(block);
         let opened = open(&g, at, at + 1);
         if opened != 0 {
             g.opened(block);
+            drop(g);
+            tell_textures(block, aliased.then(|| crate::inplace::pages_of(block * BLOCK).into_iter().map(|p| p / BLOCK).collect()));
         }
         return (opened, waited);
     }
@@ -2080,8 +2083,39 @@ fn open_faulted(at: usize) -> (usize, std::time::Duration) {
         if opened != 0 {
             g.opened(block);
             port6_count(P6_FAULTS, 1);
+            tell_textures(block, given);
         }
         return (opened, waited);
+    }
+}
+
+/// Blocks a write of the title's opened that the texture pass was told of
+/// ([`tell_textures`]), since the start.
+pub(crate) static TOLD_TEXTURES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The title wrote into guarded block `block` (the first write since a host
+/// copy took it; `views`: the blocks of its page's other views, if it has
+/// any): the placed textures there changed with no descriptor written, and
+/// the pass over the textures shaders pick by index is told
+/// (`crate::descriptor::host::remapped`), as it is of memory mapped there.
+/// `VICTORY_GUARD_TELLS=0`: not, as before.
+///
+/// A texture a draw reads through a table asks the guards at that draw. One
+/// picked by index is uploaded when its slot is written and nobody asks
+/// again: the title filled it some frames later (it streams in), the fault
+/// was noted here and went nowhere, and the texture kept the bytes from
+/// before until a timed look found another fingerprint, 4, 12, 40, 120 and
+/// 400 frames on (run p1: 203 found so, half of them 5 frames late, a tenth
+/// 56 and more, one 1,476; a cap black and a shirt in patches for seconds
+/// after a cutscene began).
+fn tell_textures(block: usize, views: Option<Vec<usize>>) {
+    if !crate::toggled!("VICTORY_GUARD_TELLS") {
+        return;
+    }
+    TOLD_TEXTURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    crate::descriptor::host::remapped(block * BLOCK, BLOCK);
+    for other in views.into_iter().flatten().filter(|&other| other != block) {
+        crate::descriptor::host::remapped(other * BLOCK, BLOCK);
     }
 }
 
