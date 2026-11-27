@@ -195,7 +195,7 @@ pub(crate) fn place_in(device: &ID3D12Device, start: u64, len: u64) -> Result<Pl
 
 /// Whether we run under Wine (its ntdll exports `wine_get_version`), as
 /// `xmem` asks it.
-fn on_wine() -> bool {
+pub(crate) fn on_wine() -> bool {
     static WINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *WINE.get_or_init(|| {
         use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
