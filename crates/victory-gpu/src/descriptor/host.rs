@@ -2863,7 +2863,17 @@ impl HostHeap {
             && index < victory_shader::emit::SLOT_STRIDES_COUNT
         {
             let i = index as usize;
-            let val = stride.unwrap_or(0) | kind;
+            // LOCAL (port of fxceless/victory-fork PR #1216, GamingRipperDoc):
+            // a constant buffer slot has no stride, so its dword would be only
+            // the kind; the mark tells a program the slot holds one (it reads
+            // no other non-buffer slot as one).
+            let val = match (stride, view) {
+                (Some(s), _) => s | kind,
+                (None, Some(View::Constant(..))) if victory_shader::emit::constant_marks() => {
+                    victory_shader::emit::SLOT_STRIDE_CONSTANT
+                }
+                _ => kind,
+            };
             if self.strides_shadow[i].load(std::sync::atomic::Ordering::Relaxed) != val {
                 self.strides_shadow[i].store(val, std::sync::atomic::Ordering::Relaxed);
                 // SAFETY: inside the mapping; shaders read it while we write (a
