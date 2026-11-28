@@ -71,3 +71,15 @@ chmod +x launch_linux_proton.sh
   fps 16–18 (igual que el prebuilt 16–24).
 - **El NAN_SCRUB no se portó**: está off por default, es diagnóstico, y los gráficos del
   RAZDA4A ya están bien.
+
+## FSR: el upscaling sí, el frame generation no
+
+El launcher del RAZDA4A usa FSR 3.1.6 con HUDLessColor. Medido:
+
+- **Frame generation** (`XEN_FRAMEGEN=1`): 55.7 fps "mostrados" (rendered=1203 +
+  generated=1203, 2x), 0 errores, pero **el input lag y los artefactos de la
+  interpolación** no valen — evaluado como "medio choto".
+- **Upscaling de resolución** (`VICTORY_FSR_PC=1`, el default): el juego renderiza
+  a **1280x720** y el FSR lo sube a **1920x1080**. Ese sí: se queda.
+
+Config final: `XEN_FRAMEGEN=0` (nativo + upscaling) — 16-24 fps reales.
