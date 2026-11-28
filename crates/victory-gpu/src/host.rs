@@ -1684,6 +1684,33 @@ mod tests {
         assert_eq!(dst, [0; 4]);
     }
 
+    #[test]
+    fn relay_copy_runs_coalesces_adjacent_pieces_only() {
+        let a = std::sync::Arc::new(1u32);
+        let b = std::sync::Arc::new(2u32);
+        let pieces = vec![
+            (a.clone(), 0x0000, 0x10000, 0),
+            (a.clone(), 0x10000, 0x20000, 0x10000),
+            (a.clone(), 0x30000, 0x40000, 0x20000),
+            (b.clone(), 0x40000, 0x50000, 0x30000),
+        ];
+        let joined: Vec<(u32, usize, usize, u64)> = super::relay_copy_runs(&pieces, true)
+            .map(|(s, lo, hi, at)| (*s, lo, hi, at))
+            .collect();
+        assert_eq!(
+            joined,
+            vec![
+                (1, 0x0000, 0x20000, 0),
+                (1, 0x30000, 0x40000, 0x20000),
+                (2, 0x40000, 0x50000, 0x30000),
+            ]
+        );
+        let unjoined: Vec<(u32, usize, usize, u64)> = super::relay_copy_runs(&pieces, false)
+            .map(|(s, lo, hi, at)| (*s, lo, hi, at))
+            .collect();
+        assert_eq!(unjoined.len(), 4);
+    }
+
     /// Zeros for a title destination that went meanwhile are no fault.
     #[test]
     fn zeros_where_nothing_is_are_lost() {
@@ -2902,6 +2929,27 @@ fn wide_merge() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_WIDE_MERGE").is_some_and(|v| v == "1"))
 }
 
+type RelayPiece<T> = (std::sync::Arc<T>, usize, usize, u64);
+
+/// `VICTORY_RELAY_COPY_RUNS=1` (default on; `=0` off) coalesces contiguous
+/// `CopyBufferRegion` fetches on the relay command list while preserving
+/// piece boundaries for CPU merges (reduces SDMA packet overhead on RDNA2+).
+fn relay_copy_runs<T>(
+    pieces: &[RelayPiece<T>],
+    join: bool,
+) -> impl Iterator<Item = (&T, usize, usize, u64)> {
+    pieces
+        .chunk_by(move |left, right| {
+            join && std::sync::Arc::ptr_eq(&left.0, &right.0)
+                && left.2 == right.1
+                && left.3.checked_add((left.2 - left.1) as u64) == Some(right.3)
+        })
+        .map(|run| {
+            let (shadow, start, _, dest) = &run[0];
+            (shadow.as_ref(), *start, run[run.len() - 1].2, *dest)
+        })
+}
+
 /// One declared range of a copy in the card's memory, in a submission.
 struct CardRange {
     shadow: std::sync::Arc<crate::shadow::Shadow>,
@@ -3377,7 +3425,10 @@ fn relay_exact() -> bool {
 /// may be in what is fetched, as before.
 fn relay_copy() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_RELAY_COPY").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| match std::env::var_os("VICTORY_RELAY_COPY") {
+        Some(v) => v != "0",
+        None => relay_exact(),
+    })
 }
 
 /// Told when something joins [`LINE`], for the thread that lands flights
@@ -5889,6 +5940,9 @@ impl Host {
             Some(_) => 0,
             None => line().target,
         };
+        static JOIN_RUNS: OnceLock<bool> = OnceLock::new();
+        let join_runs = *JOIN_RUNS
+            .get_or_init(|| std::env::var_os("VICTORY_RELAY_COPY_RUNS").is_none_or(|v| v != "0"));
         // SAFETY: the list's last run was waited for by this thread; live
         // buffers (the copies are held by the plans); the fence and the
         // event are this thread's.
@@ -5896,8 +5950,9 @@ impl Host {
             (|| -> windows::core::Result<u64> {
                 allocator.Reset()?;
                 list.Reset(&allocator, None)?;
-                for (shadow, lo, hi, at) in check.as_ref().map_or(&pieces, |c| &c.copies) {
-                    list.CopyBufferRegion(&buffer, *at, &shadow.buffer, *lo as u64, (*hi - *lo) as u64);
+                let src_pieces = check.as_ref().map_or(&pieces[..], |c| &c.copies[..]);
+                for (shadow, lo, hi, at) in relay_copy_runs(src_pieces, join_runs) {
+                    list.CopyBufferRegion(&buffer, at, &shadow.buffer, lo as u64, (hi - lo) as u64);
                 }
                 list.Close()?;
                 let lists = [Some(list.cast::<ID3D12CommandList>()?)];
