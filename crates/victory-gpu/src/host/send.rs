@@ -356,9 +356,9 @@ pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, us
     let direct_total: u64 = direct_moves.iter().map(|m| m.2 as u64).sum();
     if !direct_moves.is_empty() {
         let _p2_sd = crate::phase2_prof::span(crate::phase2_prof::t::SEND_DIRECT);
-        const CHUNK: usize = 256 << 10;
+        const CHUNK: usize = 64 << 10;
         let direct_bytes = direct_total as usize;
-        if direct_bytes >= CHUNK {
+        if direct_bytes >= CHUNK || direct_moves.len() >= 16 {
             let mut parts: Vec<(usize, usize, usize)> = Vec::with_capacity(direct_moves.len() + direct_bytes / CHUNK);
             for (src, dst, len) in direct_moves {
                 let mut off = 0;

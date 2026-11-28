@@ -4695,8 +4695,8 @@ impl Shadow {
     /// they are long: the big heap's copy has some 4 MB of them in each of
     /// 14 refreshes a frame, on one thread while the others had nothing.
     fn take_all(&self, runs: Vec<(usize, usize, bool)>) -> usize {
-        const LONG: usize = 1 << 20;
-        const PART: usize = 256 << 10;
+        const LONG: usize = 256 << 10;
+        const PART: usize = 64 << 10;
         let bytes = runs.iter().map(|r| r.1 - r.0).sum();
         if bytes < LONG || !crate::watch::light() {
             for (from, to, known) in runs {
@@ -4817,6 +4817,11 @@ impl Shadow {
         };
         let whole = !known && card.before.lock().unwrap_or_else(|e| e.into_inner()).is_none();
         let start = self.start as usize;
+        let mut batched_card_runs: Vec<(usize, usize)> = Vec::new();
+        let mut stats_total = 0u64;
+        let mut stats_same = 0u64;
+        let mut stats_changed = 0u64;
+        let mut stats_runs = 0u64;
         TITLE.with_borrow_mut(|title| {
             title.resize(PAGE, 0);
             let mut at = from;
@@ -4831,24 +4836,48 @@ impl Shadow {
                 // refresh lie apart.
                 let held = unsafe { std::slice::from_raw_parts_mut(self.data.add(at - start), n) };
                 let was = crate::host::upcheck::on().then(|| held.to_vec());
-                let runs = if whole { vec![(0, n)] } else { dword_runs(at, held, title, 0) };
-                for &(a, len) in &runs {
-                    held[a..a + len].copy_from_slice(&title[a..a + len]);
-                    self.changed(at - start + a, at - start + a + len);
+                stats_total += n as u64;
+                if whole {
+                    held.copy_from_slice(title);
+                    self.changed(at - start, at - start + n);
+                    batched_card_runs.push((at - start, at - start + n));
+                    stats_changed += n as u64;
+                    stats_runs += 1;
+                } else {
+                    // Single fused AVX2 compare-and-copy pass (falls back to
+                    // `dword_runs` + copy for unaligned slices); unchanged
+                    // pages allocate nothing and skip `changed` + `card.dirty`.
+                    let runs = word_runs_put(at, title, held);
+                    if runs.is_empty() {
+                        stats_same += n as u64;
+                    } else {
+                        for &(a, len) in &runs {
+                            self.changed(at - start + a, at - start + a + len);
+                            batched_card_runs.push((at - start + a, at - start + a + len));
+                            stats_changed += len as u64;
+                        }
+                        stats_runs += runs.len() as u64;
+                    }
                 }
-                self.card_changed_runs(runs.iter().map(|&(a, len)| (at - start + a, at - start + a + len)));
                 if let Some(was) = was {
                     crate::host::upcheck::note(self.id, at - start, &was, held);
                 }
-                SEND[0].fetch_add(n as u64, Ordering::Relaxed);
-                if runs.is_empty() {
-                    SEND[1].fetch_add(n as u64, Ordering::Relaxed);
-                }
-                SEND[2].fetch_add(runs.iter().map(|r| r.1 as u64).sum(), Ordering::Relaxed);
-                SEND[3].fetch_add(runs.len() as u64, Ordering::Relaxed);
                 at += n;
             }
         });
+        if !batched_card_runs.is_empty() {
+            self.card_changed_runs(batched_card_runs.into_iter());
+        }
+        SEND[0].fetch_add(stats_total, Ordering::Relaxed);
+        if stats_same > 0 {
+            SEND[1].fetch_add(stats_same, Ordering::Relaxed);
+        }
+        if stats_changed > 0 {
+            SEND[2].fetch_add(stats_changed, Ordering::Relaxed);
+        }
+        if stats_runs > 0 {
+            SEND[3].fetch_add(stats_runs, Ordering::Relaxed);
+        }
         to - from
     }
 
