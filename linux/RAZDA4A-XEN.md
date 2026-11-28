@@ -57,3 +57,17 @@ chmod +x launch_linux_proton.sh
   `VICTORY_RELAY=2`, `VICTORY_LIBRARY_STORE_LATER=1`, `VICTORY_WC_NO_BACK=1`.
 - Su README reporta: copy-back 27.0 → 0.5 MB/frame, `preparing` 45.8 → 32–35 ms,
   heap buffers 821 → 33.8 ms, Shared GPU −61%.
+
+## Update (28-nov): dev build + textura size cap (#506)
+
+- El **`dev` del RAZDA4A compila** en nuestro tree (`cargo xwin build --release -p victory
+  --target x86_64-pc-windows-msvc` con `RUSTFLAGS="-C target-cpu=znver3"`, nuestro Zen 3).
+  Build en `.scratch/razda4a-dev`, commit `07a4db0`.
+- Portado el **cap de texturas del AnyXboxX #506** (`VICTORY_TEXTURE_MAX_SIZE`): su
+  `from_base` ya rebasea las vistas 2D array, así que ese hunk fue redundante; el resto
+  (cap_base/over_cap/keep_whole + los campos `whole`/`capped`) aplicó con fuzz.
+  Con `VICTORY_TEXTURE_MAX_SIZE=2048`: **gráficos correctos** (caras, cuarto, sol) y los
+  niveles de textura sobre el cap no se guardan (log: `texture levels above the size cap ... cap=2048`).
+  fps 16–18 (igual que el prebuilt 16–24).
+- **El NAN_SCRUB no se portó**: está off por default, es diagnóstico, y los gráficos del
+  RAZDA4A ya están bien.
