@@ -247,6 +247,10 @@ impl Blob {
 /// pipeline was last loaded from the library (`crate::host::now_ms`), and
 /// whether the view's pages were let go since ([`trim`]).
 static VIEW: [std::sync::atomic::AtomicUsize; 2] = [const { std::sync::atomic::AtomicUsize::new(0) }; 2];
+/// Serialises readers of [`VIEW`] (`trim`, `removal_note`) against invalidation
+/// unmapping a stale library blob (`invalidate_and_recreate`). Never taken on
+/// the hot `pipeline()` path.
+static VIEW_LOCK: RwLock<()> = RwLock::new(());
 static LOADED_AT: AtomicU64 = AtomicU64::new(0);
 static TRIMMED: AtomicBool = AtomicBool::new(false);
 /// The bytes of the view let go so far, for the memory line.
@@ -318,7 +322,8 @@ pub(crate) fn removal_note() -> String {
             );
         }
     }
-    let (at, len) = (VIEW[0].load(Ordering::Relaxed), VIEW[1].load(Ordering::Relaxed));
+    let _view_guard = VIEW_LOCK.read().unwrap_or_else(|e| e.into_inner());
+    let (at, len) = (VIEW[0].load(Ordering::Acquire), VIEW[1].load(Ordering::Acquire));
     if at == 0 {
         text.push_str("; its file is not mapped");
         return text;
@@ -378,7 +383,7 @@ pub(crate) fn removal_note() -> String {
 /// `VICTORY_LIBRARY_TRIM=0`: the pages stay until Windows takes them.
 pub(crate) fn trim() {
     static ON: OnceLock<bool> = OnceLock::new();
-    let (at, len) = (VIEW[0].load(Ordering::Relaxed), VIEW[1].load(Ordering::Relaxed));
+    let at = VIEW[0].load(Ordering::Relaxed);
     if at == 0
         || TRIMMED.load(Ordering::Relaxed)
         || !*ON.get_or_init(|| std::env::var_os("VICTORY_LIBRARY_TRIM").is_none_or(|v| v != "0"))
@@ -392,36 +397,105 @@ pub(crate) fn trim() {
         return;
     }
     let work = move || {
-        // SAFETY: the view lives as long as the library, which is never
-        // dropped. Unlocking pages that are not locked fails, as expected,
-        // and takes them out of the working set: the documented way to let
-        // pages of a mapped file go.
-        unsafe { windows_sys::Win32::System::Memory::VirtualUnlock(at as *const _, len) };
-        TRIMMED_BYTES.fetch_add(len as u64, Ordering::Relaxed);
+        let _view_guard = VIEW_LOCK.read().unwrap_or_else(|e| e.into_inner());
+        let (cur_at, cur_len) = (VIEW[0].load(Ordering::Acquire), VIEW[1].load(Ordering::Acquire));
+        if cur_at == 0 || cur_len == 0 {
+            return;
+        }
+        // SAFETY: `_view_guard` keeps the mapping live while `VirtualUnlock`
+        // runs. Unlocking pages that are not locked fails, as expected, and
+        // takes them out of the working set: the documented way to let pages
+        // of a mapped file go.
+        unsafe { windows_sys::Win32::System::Memory::VirtualUnlock(cur_at as *const _, cur_len) };
+        TRIMMED_BYTES.fetch_add(cur_len as u64, Ordering::Relaxed);
         TRIMMED_AT.store(crate::host::now_ms(), Ordering::Relaxed);
-        crate::host::trail(|| format!("pipeline library: the mapped file's pages let go from memory ({len} bytes)"));
+        crate::host::trail(|| format!("pipeline library: the mapped file's pages let go from memory ({cur_len} bytes)"));
     };
     if std::thread::Builder::new().name("victory-library-trim".into()).spawn(work).is_err() {
         TRIMMED.store(false, Ordering::Relaxed);
     }
 }
 
-struct Library {
+/// `E_INVALIDARG` (`0x80070057`): returned by `Load*Pipeline` when an entry is
+/// missing, mismatched, or corrupt, and by `StorePipeline` when the name
+/// already collides with an incompatible entry or the library is corrupt.
+const E_INVALIDARG_HR: i32 = 0x8007_0057_u32 as i32;
+
+/// Number of consecutive `0x80070057` (`E_INVALIDARG`) load misses on a
+/// non-empty on-disk library with zero successful loads before invalidating
+/// the stale `host-pipelines.bin` and starting a clean empty library.
+const STALE_INVALID_STREAK: u64 = 32;
+
+struct LibraryInner {
     library: ID3D12PipelineLibrary1,
-    /// The blob the library was made from: it must outlive the library.
+    /// The blob the library was made from: it must outlive the library
+    /// (declared after `library` so `library` drops before `_blob`).
     _blob: Blob,
+    /// Whether this library was opened from an existing on-disk file.
+    from_disk: bool,
+}
+
+struct Library {
+    /// Shared by loads and stores; taken exclusively by `save` (serialise)
+    /// and `invalidate_and_recreate` when a stale/corrupt on-disk library
+    /// fails with `0x80070057`.
+    state: RwLock<LibraryInner>,
     /// Pipelines stored since the last save.
     added: AtomicU64,
-    /// Stores share it and a save takes it alone: the size the library
-    /// asks for must still be its size when it is written out.
-    saving: RwLock<()>,
+    /// Successful loads from the on-disk library in this run.
+    disk_loaded: AtomicU64,
+    /// Consecutive `E_INVALIDARG` (`0x80070057`) load failures while
+    /// `disk_loaded == 0` on an on-disk library.
+    invalid_streak: AtomicU64,
+    /// Ensures on-disk library invalidation runs at most once per process.
+    recreated: AtomicBool,
+    /// Names already stored during this run (distinguishes a harmless
+    /// concurrent-store race from a corrupt/incompatible on-disk entry).
+    stored_names: Mutex<HashSet<String>>,
+}
+
+/// Pure predicate: whether a `Load*Pipeline` miss with `hresult` indicates a
+/// stale on-disk library (many consecutive `0x80070057` failures with zero
+/// successful loads from disk).
+fn should_invalidate_on_load_miss(from_disk: bool, disk_loaded: u64, invalid_streak: u64, hresult: i32) -> bool {
+    from_disk && disk_loaded == 0 && hresult == E_INVALIDARG_HR && invalid_streak >= STALE_INVALID_STREAK
+}
+
+/// Pure predicate: whether a `Load*Pipeline` -> `StorePipeline` pair both
+/// failing with `0x80070057` (`E_INVALIDARG`) indicates a corrupt or
+/// version-mismatched entry in the on-disk library (and not a harmless
+/// duplicate store from this run).
+fn should_invalidate_on_store_conflict(
+    from_disk: bool,
+    load_hresult: i32,
+    store_hresult: i32,
+    stored_this_run: bool,
+) -> bool {
+    from_disk && load_hresult == E_INVALIDARG_HR && store_hresult == E_INVALIDARG_HR && !stored_this_run
+}
+
+/// Removes stale `host-pipelines.bin` and `host-pipelines.next` files from
+/// `dir` (best-effort; ignores missing files).
+fn remove_stale_files(dir: &std::path::Path) {
+    for file in [LIBRARY_FILE, NEXT_FILE] {
+        let path = dir.join(file);
+        if path.exists()
+            && let Err(e) = std::fs::remove_file(&path)
+        {
+            tracing::warn!(path = %path.display(), error = %e, "could not remove stale pipeline library file");
+        }
+    }
 }
 
 // SAFETY: D3D12 objects are free-threaded, and the library synchronises
 // its own calls (see the module's notes); what it does not, two loads of
 // one name, is serialised by `same_name`.
+unsafe impl Send for LibraryInner {}
+// SAFETY: as above.
+unsafe impl Sync for LibraryInner {}
+// SAFETY: all fields are `Send`/`Sync` or lock-protected.
 unsafe impl Send for Library {}
-// SAFETY: as above; the other fields are an atomic and a lock.
+// SAFETY: as above.
 unsafe impl Sync for Library {}
 
 /// Held by a load of the pipeline named `name`: loads of the same name
@@ -486,39 +560,108 @@ fn open(device: &ID3D12Device1, blob: Blob) -> Option<Library> {
             device.CreatePipelineLibrary::<ID3D12PipelineLibrary>(bytes)?.cast()
         }
     };
-    if !blob.bytes().is_empty() {
+    let rejected_disk = if !blob.bytes().is_empty() {
         match make(blob.bytes()) {
             Ok(library) => {
                 let bytes = blob.bytes().len();
                 BLOB.store(bytes as u64, Ordering::Relaxed);
                 tracing::info!(bytes, mapped = matches!(blob, Blob::Mapped(_)), "host pipeline library loaded");
                 if let Blob::Mapped(file) = &blob {
-                    VIEW[1].store(file.len, Ordering::Relaxed);
-                    VIEW[0].store(file.at.Value as usize, Ordering::Relaxed);
+                    VIEW[1].store(file.len, Ordering::Release);
+                    VIEW[0].store(file.at.Value as usize, Ordering::Release);
                     LOADED_AT.store(crate::host::now_ms(), Ordering::Relaxed);
                 }
                 return Some(Library {
-                    library,
-                    _blob: blob,
+                    state: RwLock::new(LibraryInner { library, _blob: blob, from_disk: true }),
                     added: AtomicU64::new(0),
-                    saving: RwLock::new(()),
+                    disk_loaded: AtomicU64::new(0),
+                    invalid_streak: AtomicU64::new(0),
+                    recreated: AtomicBool::new(false),
+                    stored_names: Mutex::new(HashSet::new()),
                 });
             }
-            Err(e) => tracing::info!(error = %e, "host pipeline library rejected; starting an empty one"),
+            Err(e) => {
+                tracing::info!(error = %e, "host pipeline library rejected; removing stale file and starting an empty one");
+                true
+            }
         }
     } else {
         tracing::info!("no host pipeline library yet; starting an empty one");
-    }
+        false
+    };
     // The rejected bytes are let go (a mapped file is unmapped) before the
-    // empty library is made: nothing reads them any more.
+    // stale file is removed and the empty library is made.
     drop(blob);
+    if rejected_disk
+        && let Some(dir) = DIR.get()
+    {
+        remove_stale_files(dir);
+    }
     let library = make(&[]).ok()?;
     Some(Library {
-        library,
-        _blob: Blob::None,
+        state: RwLock::new(LibraryInner { library, _blob: Blob::None, from_disk: false }),
         added: AtomicU64::new(0),
-        saving: RwLock::new(()),
+        disk_loaded: AtomicU64::new(0),
+        invalid_streak: AtomicU64::new(0),
+        recreated: AtomicBool::new(false),
+        stored_names: Mutex::new(HashSet::new()),
     })
+}
+
+/// Replaces a stale/corrupt on-disk library with a fresh empty
+/// `ID3D12PipelineLibrary1` and removes the stale `host-pipelines.bin` on
+/// disk. Runs at most once per process; must be called with no `Library.state`
+/// or `one_call` guard held on this thread.
+fn invalidate_and_recreate(library: &Library, reason: &'static str) -> bool {
+    if library.recreated.load(Ordering::Acquire) {
+        return false;
+    }
+    let Some(device) = crate::host::host().and_then(|h| h.device.cast::<ID3D12Device1>().ok()) else {
+        return false;
+    };
+    let _all = one_call();
+    let mut state = library.state.write().unwrap_or_else(|e| e.into_inner());
+    if !state.from_disk || library.recreated.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    // SAFETY: empty slice creates a clean pipeline library owned by the device.
+    let fresh: ID3D12PipelineLibrary1 = match unsafe { device.CreatePipelineLibrary::<ID3D12PipelineLibrary>(&[]) }
+        .and_then(|lib| lib.cast())
+    {
+        Ok(lib) => lib,
+        Err(e) => {
+            tracing::warn!(error = %e, "could not recreate clean host pipeline library");
+            return false;
+        }
+    };
+    {
+        let _view_guard = VIEW_LOCK.write().unwrap_or_else(|e| e.into_inner());
+        VIEW[0].store(0, Ordering::Release);
+        VIEW[1].store(0, Ordering::Release);
+        BLOB.store(0, Ordering::Relaxed);
+        LOADED_AT.store(0, Ordering::Relaxed);
+        TRIMMED.store(false, Ordering::Relaxed);
+        REPLACED[0].store(0, Ordering::Relaxed);
+        REPLACED[1].store(0, Ordering::Relaxed);
+        // Old `LibraryInner` drops here while `_view_guard` and `state.write()`
+        // are both held: `library` drops before `_blob` (unmap + close handle).
+        *state = LibraryInner {
+            library: fresh,
+            _blob: Blob::None,
+            from_disk: false,
+        };
+    }
+    library.added.store(0, Ordering::Relaxed);
+    library.invalid_streak.store(0, Ordering::Relaxed);
+    library.stored_names.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    if let Some(dir) = DIR.get() {
+        remove_stale_files(dir);
+    }
+    tracing::warn!(
+        reason,
+        "host pipeline library invalidated after 0x80070057 (E_INVALIDARG); recreated clean empty library"
+    );
+    true
 }
 
 /// A pipeline's name in the library: the hash of what its host
@@ -549,13 +692,14 @@ pub(crate) fn pipeline(
         return create();
     };
     let began = std::time::Instant::now();
-    let loaded = {
+    let (loaded, from_disk) = {
         let mut loading = crate::timeline::span("pipeline: acquire library load guards");
         let _all = one_call();
         let _one = same_name(name);
+        let state = library.state.read().unwrap_or_else(|e| e.into_inner());
         let _call = call("load", name);
         loading.next("pipeline: load a PSO from the driver library");
-        load(&library.library, PCWSTR(wide.as_ptr()))
+        (load(&state.library, PCWSTR(wide.as_ptr())), state.from_disk)
     };
     // The load read the library's file (see `trim`).
     LOADED_AT.store(crate::host::now_ms(), Ordering::Relaxed);
@@ -563,6 +707,10 @@ pub(crate) fn pipeline(
     let refused = match loaded {
         Ok(pso) => {
             LOADED.fetch_add(1, Ordering::Relaxed);
+            if from_disk {
+                library.disk_loaded.fetch_add(1, Ordering::Relaxed);
+                library.invalid_streak.store(0, Ordering::Relaxed);
+            }
             crate::host::trail(|| {
                 let label = LABEL.with(|l| l.borrow().clone());
                 format!("pipeline library: loaded {label} in {:.1} ms", began.elapsed().as_secs_f64() * 1e3)
@@ -570,6 +718,13 @@ pub(crate) fn pipeline(
             return Ok(pso);
         }
         Err(e) => e,
+    };
+    let load_hr = refused.code().0;
+    let streak_stale = if from_disk && load_hr == E_INVALIDARG_HR {
+        let streak = library.invalid_streak.fetch_add(1, Ordering::Relaxed) + 1;
+        should_invalidate_on_load_miss(from_disk, library.disk_loaded.load(Ordering::Relaxed), streak, load_hr)
+    } else {
+        false
     };
     // Compiled outside any lock: compiles take up to seconds.
     let pso = {
@@ -584,30 +739,54 @@ pub(crate) fn pipeline(
             began.elapsed().as_secs_f64() * 1e3
         )
     });
-    let mut storing = crate::timeline::span("pipeline: acquire library store guards");
-    let _all = one_call();
-    if stores_later() {
-        let made = Later(wide, pso.clone());
-        let stored = |Later(wide, pso)| store(library, &wide, &pso);
-        store_or_defer(&library.saving, &LATER, made, stored);
-        return Ok(pso);
+    if streak_stale {
+        invalidate_and_recreate(library, "sustained 0x80070057 load misses with zero cache hits");
     }
-    let _stores = library.saving.read().unwrap_or_else(|e| e.into_inner());
-    storing.next("pipeline: store a PSO in the driver library");
-    store(library, &wide, &pso);
+    let mut store_conflict = false;
+    {
+        let mut storing = crate::timeline::span("pipeline: acquire library store guards");
+        let _all = one_call();
+        if stores_later() {
+            let made = Later(wide.clone(), pso.clone());
+            let mut conflict = false;
+            let stored = |state: &LibraryInner, Later(wide, pso)| {
+                let key = wide.to_string_lossy();
+                if let Err(e) = store(library, state, &wide, &pso) {
+                    let stored_before = library.stored_names.lock().unwrap_or_else(|e| e.into_inner()).contains(&key);
+                    conflict = should_invalidate_on_store_conflict(state.from_disk, load_hr, e.code().0, stored_before);
+                }
+            };
+            store_or_defer(&library.state, &LATER, made, stored);
+            store_conflict = conflict;
+        } else {
+            let state = library.state.read().unwrap_or_else(|e| e.into_inner());
+            storing.next("pipeline: store a PSO in the driver library");
+            if let Err(e) = store(library, &state, &wide, &pso) {
+                let stored_before = library.stored_names.lock().unwrap_or_else(|e| e.into_inner()).contains(name);
+                store_conflict = should_invalidate_on_store_conflict(state.from_disk, load_hr, e.code().0, stored_before);
+            }
+        }
+    }
+    if store_conflict && invalidate_and_recreate(library, "0x80070057 load+store conflict on on-disk entry") {
+        let _all = one_call();
+        let state = library.state.read().unwrap_or_else(|e| e.into_inner());
+        let _ = store(library, &state, &wide, &pso);
+    }
     Ok(pso)
 }
 
 /// Stores `pso` as `wide`; the caller holds [`one_call`] and a read of
-/// `saving`, in that order.
-fn store(library: &Library, wide: &HSTRING, pso: &ID3D12PipelineState) {
-    let _call = call("store", &wide.to_string_lossy());
+/// `library.state`, in that order.
+fn store(library: &Library, state: &LibraryInner, wide: &HSTRING, pso: &ID3D12PipelineState) -> windows::core::Result<()> {
+    let key = wide.to_string_lossy();
+    let _call = call("store", &key);
     // SAFETY: a live pipeline; a name already stored (a description that
     // differs, or one made twice at once) is refused, which leaves the
     // library as it was.
-    if unsafe { library.library.StorePipeline(PCWSTR(wide.as_ptr()), pso) }.is_ok() {
-        library.added.fetch_add(1, Ordering::Relaxed);
-    }
+    unsafe { state.library.StorePipeline(PCWSTR(wide.as_ptr()), pso) }?;
+    library.added.fetch_add(1, Ordering::Relaxed);
+    library.stored_names.lock().unwrap_or_else(|e| e.into_inner()).insert(key);
+    Ok(())
 }
 
 /// Whether a pipeline made while a save holds the library is handed out at
@@ -632,8 +811,8 @@ static LATER_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// Stores `item` under a read of `saving`, or, while a save holds it alone,
 /// puts it in `later` without waiting.
-fn store_or_defer<T>(saving: &RwLock<()>, later: &Mutex<Vec<T>>, item: T, store: impl FnOnce(T)) {
-    let _stores = match saving.try_read() {
+fn store_or_defer<S, T>(saving: &RwLock<S>, later: &Mutex<Vec<T>>, item: T, store: impl FnOnce(&S, T)) {
+    let stores = match saving.try_read() {
         Ok(stores) => stores,
         Err(TryLockError::Poisoned(e)) => e.into_inner(),
         Err(TryLockError::WouldBlock) => {
@@ -642,24 +821,24 @@ fn store_or_defer<T>(saving: &RwLock<()>, later: &Mutex<Vec<T>>, item: T, store:
             return;
         }
     };
-    store(item);
+    store(&stores, item);
 }
 
 /// Takes everything in `later` and stores each under `locks` (nothing taken
 /// when there is nothing to store). What a store refuses is dropped.
-fn drain<T, G>(later: &Mutex<Vec<T>>, locks: impl FnOnce() -> G, mut store: impl FnMut(T)) {
+fn drain<T, G>(later: &Mutex<Vec<T>>, locks: impl FnOnce() -> G, mut store: impl FnMut(&G, T)) {
     let items = std::mem::take(&mut *later.lock().unwrap_or_else(|e| e.into_inner()));
     if items.is_empty() {
         return;
     }
-    let _locks = locks();
+    let locks = locks();
     for item in items {
-        store(item);
+        store(&locks, item);
     }
 }
 
 /// Stores the pipelines a save kept waiting ([`stores_later`]), under
-/// [`one_call`] then a read of `saving`, as [`pipeline`] does. A name
+/// [`one_call`] then a read of `library.state`, as [`pipeline`] does. A name
 /// stored meanwhile (made again by another thread) is refused, as there.
 fn store_later(library: &Library) {
     if !LATER_PENDING.swap(false, Ordering::AcqRel) {
@@ -667,10 +846,12 @@ fn store_later(library: &Library) {
     }
     let locks = || {
         let all = one_call();
-        let stores = library.saving.read();
+        let stores = library.state.read();
         (all, stores.unwrap_or_else(|e| e.into_inner()))
     };
-    let stored = |Later(wide, pso)| store(library, &wide, &pso);
+    let stored = |(_, state): &(_, std::sync::RwLockReadGuard<'_, LibraryInner>), Later(wide, pso)| {
+        let _ = store(library, state, &wide, &pso);
+    };
     drain(&LATER, locks, stored);
 }
 
@@ -737,8 +918,9 @@ pub(crate) fn save(now: bool) {
     // of the library again: run 60's second save).
     let bytes = {
         let _all = one_call();
-        // No store between asking the size and writing; loads go on.
-        let _alone = library.saving.write().unwrap_or_else(|e| e.into_inner());
+        // No store between asking the size and writing; loads pause briefly
+        // while serialising.
+        let state = library.state.write().unwrap_or_else(|e| e.into_inner());
         let added = library.added.load(Ordering::Relaxed);
         if !USED_CHANGED.swap(false, Ordering::Relaxed) && added == 0 {
             return;
@@ -747,10 +929,10 @@ pub(crate) fn save(now: bool) {
             0
         } else {
             // SAFETY: a plain query.
-            let size = unsafe { library.library.GetSerializedSize() };
+            let size = unsafe { state.library.GetSerializedSize() };
             let _call = call("serialise", "the whole library");
             let _writing = crate::timeline::span("pipeline: serialize the library to disk");
-            if let Err(e) = serialise(&library.library, &tmp, size) {
+            if let Err(e) = serialise(&state.library, &tmp, size) {
                 tracing::warn!(error = %e, "host pipeline library not serialised");
                 let _ = std::fs::remove_file(&tmp);
                 return;
@@ -959,9 +1141,44 @@ mod tests {
             return; // no host GPU here
         };
         let library = open(&device, Blob::Held(b"not a pipeline library".repeat(16))).expect("an empty library");
+        let state = library.state.read().unwrap();
         // SAFETY: a plain query on a live library.
-        assert!(unsafe { library.library.GetSerializedSize() } > 0);
-        assert!(matches!(library._blob, Blob::None));
+        assert!(unsafe { state.library.GetSerializedSize() } > 0);
+        assert!(matches!(state._blob, Blob::None));
+        assert!(!state.from_disk);
+    }
+
+    #[test]
+    fn stale_library_invalidation_triggers_on_conflict_or_sustained_misses() {
+        const OTHER_ERR: i32 = 0x8000_4005_u32 as i32; // E_FAIL
+        // Load-miss streak: only triggers on an on-disk library with 0 hits and >= threshold E_INVALIDARG.
+        assert!(!should_invalidate_on_load_miss(false, 0, STALE_INVALID_STREAK, E_INVALIDARG_HR));
+        assert!(!should_invalidate_on_load_miss(true, 1, STALE_INVALID_STREAK, E_INVALIDARG_HR));
+        assert!(!should_invalidate_on_load_miss(true, 0, STALE_INVALID_STREAK - 1, E_INVALIDARG_HR));
+        assert!(!should_invalidate_on_load_miss(true, 0, STALE_INVALID_STREAK, OTHER_ERR));
+        assert!(should_invalidate_on_load_miss(true, 0, STALE_INVALID_STREAK, E_INVALIDARG_HR));
+
+        // Load+Store E_INVALIDARG conflict: triggers when the name was not stored during this run.
+        assert!(should_invalidate_on_store_conflict(true, E_INVALIDARG_HR, E_INVALIDARG_HR, false));
+        assert!(!should_invalidate_on_store_conflict(true, E_INVALIDARG_HR, E_INVALIDARG_HR, true));
+        assert!(!should_invalidate_on_store_conflict(false, E_INVALIDARG_HR, E_INVALIDARG_HR, false));
+        assert!(!should_invalidate_on_store_conflict(true, OTHER_ERR, E_INVALIDARG_HR, false));
+        assert!(!should_invalidate_on_store_conflict(true, E_INVALIDARG_HR, OTHER_ERR, false));
+    }
+
+    #[test]
+    fn remove_stale_files_cleans_library_and_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join(LIBRARY_FILE);
+        let next = dir.path().join(NEXT_FILE);
+        let keep = dir.path().join(EARLY_FILE);
+        std::fs::write(&bin, b"stale").unwrap();
+        std::fs::write(&next, b"stale-next").unwrap();
+        std::fs::write(&keep, b"early").unwrap();
+        remove_stale_files(dir.path());
+        assert!(!bin.exists());
+        assert!(!next.exists());
+        assert!(keep.exists());
     }
 
     /// A mapped file reads as the file's bytes, a file written through a
@@ -1089,26 +1306,26 @@ mod tests {
         let later: Mutex<Vec<&str>> = Mutex::new(Vec::new());
         let mut stored: Vec<&str> = Vec::new();
         // No save: stored at once.
-        store_or_defer(&saving, &later, "a", |n| stored.push(n));
+        store_or_defer(&saving, &later, "a", |(), n| stored.push(n));
         // A save that returns early holds the library while two are made.
         {
             let _alone = saving.write().unwrap();
-            store_or_defer(&saving, &later, "b", |n| stored.push(n));
-            store_or_defer(&saving, &later, "c", |n| stored.push(n));
+            store_or_defer(&saving, &later, "b", |(), n| stored.push(n));
+            store_or_defer(&saving, &later, "c", |(), n| stored.push(n));
         }
         assert_eq!(stored, ["a"]);
         assert_eq!(later.lock().unwrap().len(), 2);
-        store_or_defer(&saving, &later, "d", |n| stored.push(n));
+        store_or_defer(&saving, &later, "d", |(), n| stored.push(n));
         // The next save: first what the last one kept waiting.
-        drain(&later, || saving.read().unwrap(), |n| stored.push(n));
+        drain(&later, || saving.read().unwrap(), |_, n| stored.push(n));
         {
             let _alone = saving.write().unwrap();
-            store_or_defer(&saving, &later, "e", |n| stored.push(n));
+            store_or_defer(&saving, &later, "e", |(), n| stored.push(n));
         }
-        drain(&later, || saving.read().unwrap(), |n| stored.push(n));
+        drain(&later, || saving.read().unwrap(), |_, n| stored.push(n));
         // Nothing left: the drain takes no lock.
         let locked = std::cell::Cell::new(false);
-        drain(&later, || locked.set(true), |n| stored.push(n));
+        drain(&later, || locked.set(true), |_, n| stored.push(n));
         assert!(!locked.get());
         assert!(later.lock().unwrap().is_empty());
         stored.sort_unstable();
@@ -1119,7 +1336,7 @@ mod tests {
             panic!("a save that failed");
         });
         let mut after: Vec<&str> = Vec::new();
-        store_or_defer(&saving, &later, "f", |n| after.push(n));
+        store_or_defer(&saving, &later, "f", |(), n| after.push(n));
         assert_eq!(after, ["f"]);
     }
 

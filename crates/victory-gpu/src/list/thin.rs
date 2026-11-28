@@ -239,6 +239,13 @@ pub(crate) struct Recording {
     done: AtomicBool,
     moved: Condvar,
     abandoned: AtomicBool,
+    /// For the latency ledger (`VICTORY_LEDGER=1`, [`crate::ledger`]): when
+    /// it was submitted and when translated to its end (0: not stamped), the
+    /// nanoseconds of its translating and its calls.
+    submitted_at: AtomicU64,
+    done_at: AtomicU64,
+    work_ns: AtomicU64,
+    calls: AtomicU64,
 }
 
 #[derive(Default)]
@@ -264,7 +271,17 @@ impl Recording {
             done: AtomicBool::new(false),
             moved: Condvar::new(),
             abandoned: AtomicBool::new(false),
+            submitted_at: AtomicU64::new(0),
+            done_at: AtomicU64::new(0),
+            work_ns: AtomicU64::new(0),
+            calls: AtomicU64::new(0),
         }
+    }
+
+    /// When it was submitted and when it was translated to its end
+    /// ([`crate::ledger::now_ns`]; 0: not stamped, the ledger off).
+    pub(crate) fn stamps(&self) -> (u64, u64) {
+        (self.submitted_at.load(Relaxed), self.done_at.load(Acquire))
     }
 
     pub(crate) fn done(&self) -> bool {
@@ -311,13 +328,25 @@ impl Recording {
             };
             let began = std::time::Instant::now();
             let (calls, closed) = translate(back, &chunk, || self.abandoned.load(Acquire));
+            let spent = began.elapsed();
             STATS[0].fetch_add(calls, Relaxed);
-            STATS[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
+            STATS[1].fetch_add(spent.as_micros() as u64, Relaxed);
+            let spent_ns = spent.as_nanos() as u64;
+            crate::ledger::LISTS_NS.fetch_add(spent_ns, Relaxed);
+            if crate::ledger::on() {
+                self.work_ns.fetch_add(spent_ns, Relaxed);
+                self.calls.fetch_add(calls, Relaxed);
+            }
             let mut inner = held(&self.inner);
             inner.kept.push(chunk);
             if closed {
                 inner.closed = true;
                 let kept = std::mem::take(&mut inner.kept);
+                if crate::ledger::on() {
+                    // (Before `done`: the lane reads the stamp once it sees that.)
+                    self.done_at.store(crate::ledger::now_ns(), Relaxed);
+                    crate::ledger::list_done(self.work_ns.load(Relaxed), self.calls.load(Relaxed));
+                }
                 self.done.store(true, Release);
                 self.moved.notify_all();
                 drop(inner);
@@ -418,6 +447,13 @@ pub(crate) fn submitted(lists: &[This]) -> Arc<[Arc<Recording>]> {
         .filter_map(|&l| {
             // SAFETY: the title passes its lists, which nobody records into now.
             let front = unsafe { &mut (*l.cast_mut().cast::<List>()).thin };
+            // (Stamped before the last words are handed over: they may be
+            // translated before this returns.)
+            if crate::ledger::on()
+                && let Some(recording) = &front.recording
+            {
+                recording.submitted_at.store(crate::ledger::now_ns(), Relaxed);
+            }
             front.close();
             front.submitted = true;
             front.recording.clone()

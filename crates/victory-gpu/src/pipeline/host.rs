@@ -716,9 +716,11 @@ impl HostPipeline {
                 // SAFETY: the description points at live data.
                 |library, name| {
                     let _p2_l = crate::phase2_prof::span(crate::phase2_prof::t::PSO_LOAD_CACHE);
+                    let began = std::time::Instant::now();
                     let r = unsafe { library.LoadComputePipeline(name, &desc) };
                     if r.is_ok() {
                         crate::phase2_prof::inc(crate::phase2_prof::c::PSO_CACHE_HITS);
+                        crate::ledger::pipeline_made(crate::ledger::PipelineMade::Loaded, began);
                     }
                     r
                 },
@@ -726,7 +728,10 @@ impl HostPipeline {
                 || {
                     let _p2_c = crate::phase2_prof::span(crate::phase2_prof::t::PSO_CREATE_CS);
                     crate::phase2_prof::inc(crate::phase2_prof::c::PSO_LIVE_COMPILES);
-                    unsafe { host.device.CreateComputePipelineState(&desc) }
+                    let began = std::time::Instant::now();
+                    let made = unsafe { host.device.CreateComputePipelineState(&desc) };
+                    crate::ledger::pipeline_made(crate::ledger::PipelineMade::Compiled, began);
+                    made
                 },
             );
             let pso = match made {
@@ -878,9 +883,11 @@ impl HostPipeline {
                 // SAFETY: the description points at live data.
                 |library, name| {
                     let _p2_l = crate::phase2_prof::span(crate::phase2_prof::t::PSO_LOAD_CACHE);
+                    let began = std::time::Instant::now();
                     let r = unsafe { library.LoadGraphicsPipeline(name, desc) };
                     if r.is_ok() {
                         crate::phase2_prof::inc(crate::phase2_prof::c::PSO_CACHE_HITS);
+                        crate::ledger::pipeline_made(crate::ledger::PipelineMade::Loaded, began);
                     }
                     r
                 },
@@ -888,7 +895,10 @@ impl HostPipeline {
                 || {
                     let _p2_c = crate::phase2_prof::span(crate::phase2_prof::t::PSO_CREATE_GFX);
                     crate::phase2_prof::inc(crate::phase2_prof::c::PSO_LIVE_COMPILES);
-                    unsafe { host.device.CreateGraphicsPipelineState(desc) }
+                    let began = std::time::Instant::now();
+                    let made = unsafe { host.device.CreateGraphicsPipelineState(desc) };
+                    crate::ledger::pipeline_made(crate::ledger::PipelineMade::Compiled, began);
+                    made
                 },
             )
         };

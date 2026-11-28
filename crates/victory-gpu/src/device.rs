@@ -356,6 +356,13 @@ fn feature_levels(data: *mut c_void) -> HRESULT {
 /// methods can be written.
 /// shortcut: not implemented. Answering `S_OK` here without making the
 /// pipeline would hand the title whatever its stack held as an object.
+///
+/// 0x218 (title+0x2480050): a lookup of a compute pipeline in a cache of
+/// the title's own, by a 64-bit key, the description being the cache's node
+/// (root signature first). On failure the caller (title+0x247fd30) makes the
+/// same pipeline with method 0x1f0 ([`pipeline::create_compute_x`]) from a
+/// plain compute description: the pipeline is not lost, only the cache is
+/// not used.
 extern "system" fn unknown_pipeline<const SLOT: usize>(
     _: This,
     desc: *const u8,
@@ -388,13 +395,21 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
         let first = description
             .as_ref()
             .and_then(|w| words(w[0] as usize));
-        tracing::warn!(
-            slot = format_args!("{:#x}", SLOT),
-            calls,
-            description = format_args!("{description:x?}"),
-            first_points_at = format_args!("{first:x?}"),
-            "a pipeline creation method that is not implemented: the title goes without this pipeline"
-        );
+        if SLOT == 0x218 {
+            tracing::info!(
+                calls,
+                description = format_args!("{description:x?}"),
+                "device method 0x218 (the title's cache of compute pipelines) is not implemented: the title makes the pipeline with 0x1f0 instead"
+            );
+        } else {
+            tracing::warn!(
+                slot = format_args!("{:#x}", SLOT),
+                calls,
+                description = format_args!("{description:x?}"),
+                first_points_at = format_args!("{first:x?}"),
+                "a pipeline creation method that is not implemented: the title goes without this pipeline"
+            );
+        }
     }
     E_NOTIMPL
 }

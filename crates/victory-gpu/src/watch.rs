@@ -2091,7 +2091,21 @@ pub(crate) fn opened_for_writing(at: usize) {
 /// With renderer port #6 the lock is taken shared and the claims of the block
 /// and of its page's other views are waited for, in order: the block's state
 /// is changed by nobody else meanwhile, and other faults go on beside this.
+/// Called on title threads alone (their faults, and their writes made by us,
+/// `crate::titlewrite`): with the latency ledger (`VICTORY_LEDGER=1`) its time
+/// counts as theirs, blocked (`crate::ledger::TitleWait::Fault`).
 fn open_faulted(at: usize) -> (usize, std::time::Duration) {
+    if !crate::ledger::on() {
+        return open_faulted_now(at);
+    }
+    let began = std::time::Instant::now();
+    let opened = open_faulted_now(at);
+    crate::ledger::title_waited(crate::ledger::TitleWait::Fault, began.elapsed());
+    opened
+}
+
+/// [`open_faulted`] itself.
+fn open_faulted_now(at: usize) -> (usize, std::time::Duration) {
     let block = at / BLOCK;
     let began = std::time::Instant::now();
     if !port_guard() {

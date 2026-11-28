@@ -617,6 +617,10 @@ impl Work for Job {
         let Job::Lists(queue, recordings) = self else {
             return vec![self];
         };
+        if crate::ledger::on() {
+            // (All its recordings are translated: it is unfolded once free.)
+            crate::ledger::lists_met(recordings.iter().map(|r| r.stamps()));
+        }
         let lists: Vec<This> = recordings.iter().map(|r| r.back()).collect();
         let jobs = jobs_of(queue as This, &lists);
         // It stood for one submission not begun.
@@ -757,6 +761,7 @@ impl Work for Job {
 
     fn go(self, forced: bool) {
         let began = Instant::now();
+        let ledger_at = crate::ledger::on().then(crate::ledger::now_ns);
         let _doing = crate::timeline::span(match self {
             Job::Run(..) => "the line: a submission",
             Job::Joined(..) => "the line: submissions joined",
@@ -828,6 +833,11 @@ impl Work for Job {
         crate::phase2_prof::flush_tls();
         let us = began.elapsed().as_micros() as u64;
         STATS[BUSY].fetch_add(us, Relaxed);
+        crate::ledger::LANE_BUSY[0].fetch_add(us, Relaxed);
+        crate::ledger::LANE_BUSY[1].fetch_add(1, Relaxed);
+        if let Some(at) = ledger_at {
+            crate::ledger::lane_job(at, is_run);
+        }
         if is_run {
             crate::port_cbv::TRACE_US[2].fetch_add(us, Relaxed);
         } else if is_present {
@@ -972,7 +982,9 @@ pub(super) fn drain() {
     }
     let began = Instant::now();
     LANE.drain();
-    STATS[DRAINING].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
+    let waited = began.elapsed();
+    STATS[DRAINING].fetch_add(waited.as_micros() as u64, Relaxed);
+    crate::ledger::title_waited(crate::ledger::TitleWait::Drain, waited);
     STATS[DRAINS].fetch_add(1, Relaxed);
 }
 
@@ -1007,7 +1019,9 @@ fn room(queued: u64) {
         let began = Instant::now();
         let _waiting = crate::timeline::span("a submission waits for room in the line");
         LANE.wait_runs(runs_most());
-        STATS[ROOM].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
+        let waited = began.elapsed();
+        STATS[ROOM].fetch_add(waited.as_micros() as u64, Relaxed);
+        crate::ledger::title_waited(crate::ledger::TitleWait::Room, waited);
     }
 }
 
@@ -1077,7 +1091,9 @@ pub(super) fn present(
     let began = Instant::now();
     let _waiting = crate::timeline::span("a present waits for the one before it to be sent");
     LANE.wait_presents(frames_most());
-    STATS[AT_PRESENT].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
+    let waited = began.elapsed();
+    STATS[AT_PRESENT].fetch_add(waited.as_micros() as u64, Relaxed);
+    crate::ledger::title_waited(crate::ledger::TitleWait::Present, waited);
 }
 
 /// Optional diagnostic telemetry emitted every 5 s from `Job::Present`

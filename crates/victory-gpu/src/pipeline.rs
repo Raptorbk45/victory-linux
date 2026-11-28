@@ -570,6 +570,8 @@ pub(crate) fn bound(this: This) {
     {
         return;
     }
+    #[cfg(windows)]
+    crate::ledger::FIRST_BINDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let frame = crate::frame::current();
     for shader in &p.shaders {
         tracing::info!(pipeline = ?this, frame, stage = shader.stage, size = shader.container.len(), hash = %shader.hash, "first bind");

@@ -364,6 +364,12 @@ fn card_room_kept_on() -> bool {
 /// buffers, so no room is kept for them any more.
 static CARD_REFUSED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
+/// Title buffers turned down for a card copy since the start
+/// ([`CARD_REFUSED`]), for the hitch line (`crate::ledger`).
+pub(crate) fn card_refused() -> u64 {
+    CARD_REFUSED[0].load(Ordering::Relaxed)
+}
+
 /// The bytes of the card's memory the texture queue leaves free for card
 /// copies of title buffers not made yet ([`card_room_kept_on`]): 0 with
 /// the switch off or without card copies.
