@@ -345,8 +345,16 @@ impl Drop for Recording {
                 backs.push(inner.back);
             } else {
                 drop(backs);
-                // SAFETY: owned boxed `List`.
-                unsafe { drop(Box::from_raw(inner.back as *mut List)) };
+                // SAFETY: owned boxed `List`, closed above; recycle any unsubmitted
+                // host lists back to `IDLE` instead of destroying their D3D12 allocators.
+                let mut boxed = unsafe { Box::from_raw(inner.back as *mut List) };
+                for part in boxed.earlier.drain(..) {
+                    super::recycle_unused(part.host);
+                }
+                if let Some(host) = boxed.host.take() {
+                    super::recycle_unused(host);
+                }
+                drop(boxed);
             }
         }
     }
@@ -362,16 +370,15 @@ fn give_back(streams: Vec<Vec<u64>>) {
     }
 }
 
-/// A list of ours, closed.
+/// A list of ours, ready for the recording's initial `RESET` (which acquires
+/// an already-reset pooled host list lazily without a redundant `Close`+`Reset`).
 fn back_list(kind: u32) -> This {
     if let Some(back) = held(&BACKS).pop() {
         // SAFETY: a list of ours nobody uses.
         unsafe { (*(back as *mut List)).kind = kind };
         return back as This;
     }
-    let list: This = Box::into_raw(super::boxed(kind, std::ptr::null(), false)).cast_const().cast();
-    super::close(list);
-    list
+    Box::into_raw(super::boxed_empty(kind)).cast_const().cast()
 }
 
 fn start() {
