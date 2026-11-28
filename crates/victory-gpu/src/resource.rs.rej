@@ -1,0 +1,23 @@
+--- crates/victory-gpu/src/resource.rs
++++ crates/victory-gpu/src/resource.rs
+@@ -1777,14 +1850,20 @@ fn hosted(this: This, make: bool) -> Option<Made> {
+             if first != u32::MAX {
+                 base = base_level(&r.desc, first);
+             }
++            // The size cap: the copy begins no earlier than the first level
++            // within it (and the store's larger levels are not wanted).
++            let capped = cap_base(r);
+             // The store has its larger levels: made whole at once.
+             if base > 0
++                && capped == 0
+                 && tiled.is_none()
+                 && let Some(found) = stored_levels(r, first)
+             {
+                 base = 0;
+                 prefill = Some(found);
+             }
++            r.host.capped.store(capped > base, Relaxed);
++            base = base.max(capped);
+         }
+         let texture = match texture {
+             Some(texture) => Some(texture),

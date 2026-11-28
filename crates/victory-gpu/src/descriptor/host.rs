@@ -5762,6 +5762,16 @@ mod tests {
         assert_eq!(view(5, u32::MAX, 5.5), (2, u32::MAX, 2.5));
         // (Two levels the copy has not.)
         assert_eq!(view(1, 4, 0.0), (0, 2, 0.0));
+        // A 2D array view of the one-layer texture (the size cap gives
+        // such copies a later first level too).
+        let mut array = srv_desc(&[98, 4, 5768, 0, 0, u32::MAX, 0, 0, 0, 0]);
+        array.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+        array.Anonymous.Texture2DArray =
+            D3D12_TEX2D_ARRAY_SRV { MostDetailedMip: 1, MipLevels: 5, FirstArraySlice: 0, ArraySize: 1, PlaneSlice: 0, ResourceMinLODClamp: 0.0 };
+        from_base(&mut array, 2);
+        // SAFETY: the member its dimension says.
+        let t = unsafe { array.Anonymous.Texture2DArray };
+        assert_eq!((t.MostDetailedMip, t.MipLevels, t.ArraySize), (0, 4, 1));
     }
 
     /// 2D textures and arrays have a neutral stand-in, others a null view.
