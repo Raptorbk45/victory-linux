@@ -126,3 +126,70 @@ El SUB (42.9 ms) es **CPU de un solo hilo**; la GPU queda ociosa 22 ms/frame. El
 12 ideas (ranking del Claude, 28-nov) estima una suma plausible de −8…−15 ms → SUB 32-38 ms
 → **24-30 fps**, sin garantía de llegar a 30. La diferencia con el RAZDA nativo (~34 ms en
 Windows) es **Wine**: no la arregla ningún switch, es estructural (syscalls por draw).
+
+## Experimento: wineserver view-tree para el Proton-CachyOS (28-nov)
+
+### Objetivo y resultado
+Compilar el `wineserver` con el patch view-tree para el **protocolo 933** que usa el
+Proton-CachyOS (nuestro `/usr/bin/wineserver` es Wine 11.22 protocolo 979; el del
+`/opt/wine-cachyos` es 865; el Proton es 933 — por eso daba `version mismatch`).
+
+**Logrado**: el Proton ahora dibuja (root signature 0), no crashea (con el swap de
+vkd3d/DXVK), pero rinde ~9 fps contra 13-23 de nuestro Wine 11.22. **Se descarta el Proton
+para jugar**; queda como experimento documentado.
+
+### Cómo se compiló el wineserver 933 + view-tree
+1. El Proton-CachyOS (`cachyos-11.0-20261015-slr`) usa el wine de `CachyOS/wine-cachyos`,
+   tag `cachyos-11.0-20261015-proton` = commit `cd14106e` (protocolo 933).
+2. `git clone --depth 1 --branch cachyos-11.0-20261015-proton https://github.com/CachyOS/wine-cachyos`
+   en `.scratch/wine-cachyos`.
+3. `git apply viewtree.patch` (aplica limpio: modifica `server/mapping.c` con el rb-tree).
+4. Generar el build: `./tools/make_makefiles` + `autoreconf -f`.
+5. **Stubs de headers generados que faltan en un commit de git** (wine 11.0 eliminó
+   `libs/port`/`libs/wine`; estos son archivos que solo existen en tags de release):
+   `include/wine/vulkan.h`, `dlls/ntdll/ntsyscalls.h`, `dlls/ntdll/unix/ntsyscalls.h`,
+   `dlls/win32u/win32syscalls.h`, `dlls/winevulkan/{loader_thunks.c,loader_thunks.h,
+   vulkan_thunks.c,vulkan_thunks.h,winevulkan.json}` (todos `/* stub */`).
+6. `mkdir build && cd build && ../configure --enable-win64 --without-x --without-freetype
+   --without-cups --without-gstreamer --without-oss --without-pulse --without-dbus
+   --without-sane --without-v4l2 --without-udev --without-xcomposite --disable-win16
+   --disable-tests && make -C server -j$(nproc)`.
+7. Resultado: `.scratch/wineserver-933-viewtree` (5.2 MB, protocolo 933, `compare_view_base`/
+   `find_mapped_view` presentes = view-tree).
+
+### Fixes para que el Proton dibuje y no crashee
+| fix | qué resuelve |
+|---|---|
+| wineserver 933 + view-tree | el `version mismatch` (979/865 vs 933) |
+| `VKD3D_CONFIG=descriptor_heap` | `Unsupported descriptor count 4194304 (max 1000000)` |
+| `d3dcompiler_47.dll` de Microsoft + `d3dcompiler_47=n` | el `Failed to parse root signature` x1096 |
+| `VICTORY_LATE_WAIT=0` | device loss en RADV |
+| swap `d3d12core.dll`+`d3d12.dll` nuestros al prefix del Proton | crash de RADV `vkCreateGraphicsPipelines` |
+| swap `dxgi.dll` nuestro (DXVK standard) | el dxvk-sarek (GPU viejas) rinde menos en RDNA3 |
+
+### El crash de RADV (diagnosticado)
+`err:vulkan:vkCreateGraphicsPipelines Exception 0xc0000005` en `libvulkan_radeon.so`
+(RADV 26.2.6, la última). Ocurre en una **serie de shaders**: primero el mesh
+`d4111a6e6ea49d91` (+ pixel `c0a7fe77b1862e10`), después vertex `089d6271be6650ef` +
+pixel `d126bcae5d5d8d26`. Saltarlos (`VICTORY_SKIP_PIPELINES`) es whack-a-mole. El fix real
+fue meter nuestro vkd3d-proton (que compila esos shaders sin crashear).
+
+### Números finales
+| | fps | preparing | GPU |
+|---|---|---|---|
+| **Wine 11.22 (nuestro)** | **13-23** | 35-50 ms | ~28 ms |
+| Proton + todos los fixes | ~9 | 37-40 ms | **54 ms** |
+
+El Proton queda ~2x más lento por el GPU (54 vs 28 ms) — su stack (wine 10 + ntsync +
+dxvk-sarek) no está tuneado para este juego. **Wine 11.22 sigue siendo la ruta.**
+
+### Artefactos
+- `.scratch/wineserver-933-viewtree` — el wineserver compilado.
+- `.scratch/wine-cachyos` — el source (patch aplicado) + `build/server/wineserver`.
+- `.scratch/run-direct.sh` — runner directo (wine del Proton + captura del log del victory).
+- `run-proton.sh` — runner del Proton con todos los fixes.
+- `/tmp/proton-d3d12-bak/` — backup de los d3d12/dxgi originales del Proton.
+- El wineserver quedó instalado en `~/.local/share/Steam/compatibilitytools.d/
+  Proton-CachyOS-viewtree/files/bin/wineserver` y en `/usr/share/steam/
+  compatibilitytools.d/proton-cachyos-slr/files/bin/wineserver` (backup en
+  `/tmp/wineserver-stock-933.bak`).
