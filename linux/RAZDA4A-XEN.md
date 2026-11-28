@@ -101,3 +101,28 @@ de RDNA4 vacío y `VICTORY_TEXTURE_MAX_SIZE=2048`.
 **`feat/cpu-pipeline` NO se mergea**: su perf (lock-free PSO, zero-alloc watch) ya
 está en el dev; el cherry-pick duplica símbolos. Las `feat/submit-30fps`,
 `feat/frame-pacing` y `feat/auto-vram` no tienen commits propios (ya en dev).
+
+## Config final estable (28-nov, madrugada)
+
+**Build**: `.scratch/razda4a-dev` branch `best` (dev wave 6+7 + cap #506 + open-world-fix)
++ `VICTORY_THIN_THREADS=6` / `VICTORY_LAND_THREADS=3` (6 núcleos físicos, sin SMT)
++ `WINEFSYNC=1` / `WINENTSYNC=1`.
+**Resultado**: 18–20 fps, 1% low 13, 0 errores, VRAM 9.8/11.2, gráficos correctos.
+**Runner**: `run-razda-dev.sh` + `.scratch/razda4a/launch-dev.sh`.
+
+### Descartados hoy, con números
+| experimento | resultado |
+|---|---|
+| LANE_CORE (core dedicado al submit) | neutro/peor (SUB 45.9 vs 42.9) |
+| THIN=12/LAND=6 (SMT) | 16.4 fps, peor (la 5600X tiene 6 físicos) |
+| "todo junto" (FILL_TITLE=2 + PORT_CBV + JOIN_PARTS=16 + PORT_DESCRIPTORS=1) | SUB 48.6, 1% 6, DROP 339 — peor |
+| FSR frame generation | 55 fps mostrados pero lag/artefactos; el upscaling (720p→1080p) sí |
+| Proton-CachyOS | arranca pero 4 draws/60 fps y pantalla negra: su vkd3d/DXVK no engancha |
+| VKD3D_CONFIG=descriptor_heap + VICTORY_LATE_WAIT=0 | 6.7–10.4 fps, peor |
+| `VKD3D_CONFIG=descriptor_heap` en nuestro vkd3d | no deja rastro en el log (probablemente no lo toma) |
+
+### El techo
+El SUB (42.9 ms) es **CPU de un solo hilo**; la GPU queda ociosa 22 ms/frame. El plan de
+12 ideas (ranking del Claude, 28-nov) estima una suma plausible de −8…−15 ms → SUB 32-38 ms
+→ **24-30 fps**, sin garantía de llegar a 30. La diferencia con el RAZDA nativo (~34 ms en
+Windows) es **Wine**: no la arregla ningún switch, es estructural (syscalls por draw).
