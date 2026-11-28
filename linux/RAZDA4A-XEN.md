@@ -1,0 +1,59 @@
+# RAZDA4A XEN en Linux + Wine (el mejor build, 28-nov-2026)
+
+## Resultado
+
+**16–24 fps** (pico 24.1, media ~18) en el mundo, **0 errores**, 0 pipelines "not made",
+VRAM 9.7/11.0 LOCAL + SHARED 2.1 GiB, caras correctas, iluminación correcta.
+
+| Métrica | ava (blackfix) | AnyXboxX (Vice-Tay) | **RAZDA4A XEN** |
+|---|---|---|---|
+| fps | 7–10 | ~6 | **16–24** |
+| VRAM | 12.4–14.3 (over) | 10.3/11.2 | **9.7/11.0** |
+| SHARED | 5.4–5.9 | 4.3–5.0 | **2.1** |
+| Iluminación | oscura | buena | buena |
+| Caras | rota | ok | **ok (fix)** |
+
+## Qué se usó
+
+- Repo: `crossducking/RAZDA4A-XEN` (branch `main`, binario prebuilt `RAZDA4A_XEN.exe`).
+- Base: Vice-Tay + los fixes de 16 GB RAM / 6 núcleos / 8–16 GB GPU (nuestra 5600X + 7700 XT encaja).
+- Corrido con **nuestro Wine 11.22 + vkd3d-proton** (prefix `.wine-victory`).
+  El `D3D12/D3D12Core.dll` del repo (Agility SDK de Windows) se ignora por los
+  `WINEDLLOVERRIDES='d3d12=n,b;d3d12core=n,b;dxgi=n,b;d3dcompiler_47=n,b'`.
+
+## El fix que hace la diferencia (la cara de Lucia)
+
+El launcher Linux setea `VICTORY_SKIP_PIPELINES=240cb516c1af0bc3` — el skip del
+shader que **crashea el compilador del driver en RDNA4**. Nuestra **RX 7700 XT es
+RDNA3**: ese shader compila bien, y saltearlo dejaba a Lucia sin cara.
+En `launch_linux_proton.sh`: `export VICTORY_SKIP_PIPELINES=` (vacío).
+
+## Cómo correrlo
+
+```bash
+# 1. clonar
+git clone --depth 1 --branch main https://github.com/crossducking/RAZDA4A-XEN.git ~/.scratch/razda4a
+cd ~/.scratch/razda4a
+# 2. quitar el skip de RDNA4 (nuestra GPU es RDNA3)
+sed -i 's/^export VICTORY_SKIP_PIPELINES=.*/export VICTORY_SKIP_PIPELINES=/' launch_linux_proton.sh
+chmod +x launch_linux_proton.sh
+# 3. correr con nuestro env (run-razda.sh en la raiz del proyecto)
+./run-razda.sh
+```
+
+`run-razda.sh` setea: `WINEPREFIX=.wine-victory`, los `WINEDLLOVERRIDES` (vkd3d),
+`GAME_DIR`, `GAME_EXE=Z:\...\game\game_scarlett_master.exe`, `RUNNER=wine`,
+`XEN_PROFILE=safe`, `XEN_FRAMEGEN=0`.
+
+## Notas
+
+- **Primer arranque**: cache de shaders frío (el launcher escribe en `razda4a/cache`;
+  `warm_shaders.bat` o una segunda corrida lo calienta). Del segundo arranque en
+  adelante es parejo.
+- El panel (F3) sale **top-right** (`VICTORY_PANEL_POS=top-right`) y muestra
+  VRAM LOCAL/SHARED, BUDGET, threads de submit/landing y el fps.
+- El env del launcher está tuneado para 6 núcleos: `VICTORY_THIN_THREADS=4`,
+  `VICTORY_LAND_THREADS=3`, `VICTORY_SWEEP_ASYNC=1`, `VICTORY_CARD_STEPS=2`,
+  `VICTORY_RELAY=2`, `VICTORY_LIBRARY_STORE_LATER=1`, `VICTORY_WC_NO_BACK=1`.
+- Su README reporta: copy-back 27.0 → 0.5 MB/frame, `preparing` 45.8 → 32–35 ms,
+  heap buffers 821 → 33.8 ms, Shared GPU −61%.
