@@ -209,47 +209,6 @@ impl Drop for WorkPermit {
     }
 }
 
-/// Active worker count translating thin recordings; unbounded during normal
-/// operation, throttled during low commit or Shared GPU spikes so 4+ command
-/// allocators never expand simultaneously into `E_OUTOFMEMORY`.
-static ACTIVE_WORKERS: Mutex<usize> = Mutex::new(0);
-static WORKER_DONE: Condvar = Condvar::new();
-
-struct WorkPermit(bool);
-
-impl WorkPermit {
-    fn acquire() -> Self {
-        let cap = crate::host::recording_concurrency_cap();
-        if cap == usize::MAX {
-            return WorkPermit(false);
-        }
-        let mut active = ACTIVE_WORKERS.lock().unwrap_or_else(|e| e.into_inner());
-        let mut spins = 0u32;
-        while *active >= cap && spins < 2 {
-            spins += 1;
-            let (guard, _) = WORKER_DONE
-                .wait_timeout(active, std::time::Duration::from_millis(15))
-                .unwrap_or_else(|e| e.into_inner());
-            active = guard;
-            if *active < crate::host::recording_concurrency_cap() {
-                break;
-            }
-        }
-        *active += 1;
-        WorkPermit(true)
-    }
-}
-
-impl Drop for WorkPermit {
-    fn drop(&mut self) {
-        if self.0 {
-            let mut active = ACTIVE_WORKERS.lock().unwrap_or_else(|e| e.into_inner());
-            *active = active.saturating_sub(1);
-            WORKER_DONE.notify_all();
-        }
-    }
-}
-
 pub(crate) fn trim_backs(keep: usize) {
     let gone: Vec<usize> = {
         let mut backs = held(&BACKS);
