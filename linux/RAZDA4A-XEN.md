@@ -83,3 +83,21 @@ El launcher del RAZDA4A usa FSR 3.1.6 con HUDLessColor. Medido:
   a **1280x720** y el FSR lo sube a **1920x1080**. Ese sí: se queda.
 
 Config final: `XEN_FRAMEGEN=0` (nativo + upscaling) — 16-24 fps reales.
+
+## La mejor build (nuestra) — branch `best`
+
+`.scratch/razda4a-dev` branch `best` = **`dev` (wave 6+7 / la phase2) + el cap del
+#506 + el `feat/open-world-fix` mergeado** (OOM/close recovery, emergency reclaim,
+upstream #2143/#2234/#2462/#2844/#3540, +865/-123). El merge dejó duplicado el
+bloque `ACTIVE_WORKERS`/`WORKER_DONE`/`WorkPermit` en `list/thin.rs` (la branch
+traía una copia vieja que el dev ya tiene) — se descartó.
+
+Build: `RUSTFLAGS="-C target-cpu=znver3" cargo xwin build --release -p victory
+--target x86_64-pc-windows-msvc`.
+
+Medido: **18.3 / 16.7 / 19.6 / 18.9 fps** (media ~18.4), 0 errores, con el skip
+de RDNA4 vacío y `VICTORY_TEXTURE_MAX_SIZE=2048`.
+
+**`feat/cpu-pipeline` NO se mergea**: su perf (lock-free PSO, zero-alloc watch) ya
+está en el dev; el cherry-pick duplica símbolos. Las `feat/submit-30fps`,
+`feat/frame-pacing` y `feat/auto-vram` no tienen commits propios (ya en dev).
