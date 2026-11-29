@@ -283,3 +283,41 @@ juego NO generan SIGSEGV.
 3. **Reducir `ask_once_end`** (`host.rs:9315`, `:7294`).
 4. Parches de Wine + THP — **descartados** (riesgoso, fuera de alcance).
 
+
+## CIERRE FINAL del fps — `copies` = hilos `victory-wide` muriendo de hambre
+
+### El hallazgo (investigación de Claude, `runs/claude-copies.md`)
+`copies` (~30 ms, ~50 MB/frame) **NO es tiempo de memcpy**: es el **tiempo de pared**
+del refresh (move + diff + asking + espera de los hilos `victory-wide` + locks).
+
+- Medido en juego: **30.1 ms / 49.5 MB = 1.64 GB/s** (mediana).
+- Microbenchmark de Claude (misma distribución): **3.4-3.7 ms** en 6 hilos (14-16 GB/s).
+  → **factor 8-9×** entre el juego y el piso. **NO es un piso físico.**
+- La causa: los 6 hilos `victory-wide` reciben **1.6-2.8% de una CPU cada uno**
+  (muriendo de hambre); **72-73% de las ~2400 updates/frame copian 0 bytes**.
+
+### Intentos de arreglarlo (todos fallidos/medidos)
+| intento | resultado |
+|---|---|
+| prioridad `ABOVE_NORMAL` para wide (`VICTORY_WIDE_PRIORITY`, commit `7083f3f`) | **no-op bajo Wine** (`SetThreadPriority` no mapea a nice de Linux) |
+| `nice -n -10` al proceso (RLIMIT_NICE=31 lo permite) | inconcluso, sin ganancia (sube el proceso, no arregla la competencia interna) |
+
+### Conclusión
+El `copies` ~30 ms es la **starvation de los hilos wide** (el copy SÍ se puede hacer en
+3.4 ms si reciben CPU), pero no se arregla ni desde el emulador (priority no-op en Wine)
+ni con nice. Único lever que quedaría: `chrt`/SCHED_FIFO sobre los hilos wide (scheduling
+de threads, rabbit hole).
+
+### El cuadro final (punta a punta, medido)
+```
+~15 fps · CPU IS THE LIMIT (advisor)
+  └─ preparing ~50 ms
+       └─ copies ~30 ms = victory-wide STARVING (piso real ~3.4 ms, factor 8-9×)
+            └─ no arreglable: emulador priority no-op en Wine · nice no
+```
+
+### Artefactos
+- `runs/claude-copies.md` — la investigación completa (776 líneas).
+- `runs/claude-copies-top1.patch` — el patch de prioridad (aplicado en `7083f3f`).
+- `runs/claude-copies-bench.c` — el microbenchmark del copy.
+- `run-razda-nice.sh` — runner con `nice -n -10`.
