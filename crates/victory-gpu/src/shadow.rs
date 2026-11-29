@@ -1830,7 +1830,9 @@ fn workers() -> &'static Workers {
         for i in 0..wide_threads() {
             let _ = std::thread::Builder::new().name(format!("victory-wide-{i}")).spawn(move || {
                 crate::cores::keep_helper_on_fast_cores("victory-wide");
-                let mut priority = crate::cores::Priority::new();
+                // The threads the submitting thread waits for, raised even
+                // where the launcher sets VICTORY_HELPER_PRIORITY=0.
+                let mut priority = crate::cores::Priority::wide();
                 let workers = WORKERS.get().expect("made above");
                 loop {
                     priority.keep();

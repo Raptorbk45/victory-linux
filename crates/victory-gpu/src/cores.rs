@@ -392,15 +392,40 @@ fn helpers_raised() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_HELPER_PRIORITY").is_none_or(|v| v != "0"))
 }
 
+/// Whether the threads a submission's preparing waits for ([`crate::shadow::wide`]'s)
+/// are raised whatever `VICTORY_HELPER_PRIORITY` says (`VICTORY_WIDE_PRIORITY`,
+/// on unless `0`). The Linux launcher sets `VICTORY_HELPER_PRIORITY=0`; in run
+/// claude-copies-phase2 the six `victory-wide` threads got 1.6-2.8% of a CPU
+/// each while `copies` took 30 ms of wall for 70 ms of their summed time.
+fn wide_raised() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| wide_raised_value(std::env::var_os("VICTORY_WIDE_PRIORITY").as_deref()))
+}
+
+fn wide_raised_value(setting: Option<&std::ffi::OsStr>) -> bool {
+    setting.is_none_or(|v| v != "0")
+}
+
 /// A helper thread's priority ([`helpers_raised`]). [`Self::keep`] is called
 /// before work and only calls into Windows when the switch changes.
 pub(crate) struct Priority {
     applied: Option<bool>,
+    /// Raised whatever [`helpers_raised`] says (the wide helpers, [`wide_raised`]).
+    forced: bool,
 }
 
 impl Priority {
     pub(crate) fn new() -> Self {
-        let mut priority = Self { applied: None };
+        let mut priority = Self { applied: None, forced: false };
+        priority.keep();
+        priority
+    }
+
+    /// [`Priority`] for the threads a submission's preparing waits for
+    /// ([`crate::shadow::wide`]'s): above normal unless `VICTORY_WIDE_PRIORITY=0`,
+    /// even where the launcher turned `VICTORY_HELPER_PRIORITY` off.
+    pub(crate) fn wide() -> Self {
+        let mut priority = Self { applied: None, forced: wide_raised() };
         priority.keep();
         priority
     }
@@ -409,7 +434,7 @@ impl Priority {
         use windows_sys::Win32::System::Threading::{
             GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_NORMAL,
         };
-        let on = helpers_raised();
+        let on = self.forced || helpers_raised();
         if self.applied == Some(on) {
             return;
         }
@@ -511,5 +536,13 @@ mod tests {
             title_physical_cores_from(&records_5600, &l3_5600, true),
             [(256, 0), (258, 2), (260, 4), (262, 6), (264, 8)]
         );
+    }
+
+    #[test]
+    fn wide_helpers_are_raised_unless_told_not_to() {
+        use std::ffi::OsStr;
+        assert!(wide_raised_value(None));
+        assert!(wide_raised_value(Some(OsStr::new("1"))));
+        assert!(!wide_raised_value(Some(OsStr::new("0"))));
     }
 }
