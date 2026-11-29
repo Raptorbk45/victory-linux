@@ -3589,6 +3589,7 @@ mod relay_tests {
     }
 }
 
+// TODO(rdna bdb2875): RDNA raised the default of VICTORY_LATE_WAIT_LISTS 256 -> 512. Not ported: more lists in the air hold more dynamic descriptor slots / upload memory (run 45 ran the slots out). Try first with the env var `VICTORY_LATE_WAIT_LISTS=512` (no rebuild) and watch "tables asked, N refused".
 /// The most host lists in the air before the flights are settled
 /// (`VICTORY_LATE_WAIT_LISTS`, 256; `=128` is the value before: with the
 /// relay it stopped the submitting thread twice a frame for 92-103 ms in
@@ -4063,6 +4064,7 @@ fn stale_under_flights(runs: &[&HostList]) -> Vec<(std::sync::Arc<crate::shadow:
     let scanning = std::time::Instant::now();
     for list in runs {
         for step in &list.deferred().copies {
+            // TODO(rdna 0a07538): RDNA skips `shadow.in_place()` buffers in this scan, in `Batch::add`/`list_front`/`refresh_ahead`/`refresh_ahead`'s sibling at the deferred copies. Not ported: `VICTORY_INPLACE` is off by default in best-cpu (`in_place()` is always false), so it saves nothing; revisit if in-place is enabled.
             if let Step::Refresh(shadow, address, len) = step {
                 let place = places.entry(Arc::as_ptr(shadow) as usize).or_insert_with(|| {
                     shadow.writes_pending().then(|| {
@@ -9730,6 +9732,7 @@ fn refresh_front() -> bool {
     ahead_of_writes() && (closed_plan() || joins_asked().0 > 1 || *ON.get_or_init(|| crate::switch::on("VICTORY_REFRESH_FRONT")))
 }
 
+// TODO(rdna bdb2875): RDNA's `RefreshRanges` (host/refresh_ranges.rs: One/Several spans per copy, gaps > 64 KiB kept apart via `front_gap()`, `bound_fragmentation()` at > 8 spans) replaces the single (from, to) envelope in `front_spans`/`fold_touches`/`join_keys`/`ListFront`/`Batch::ahead`/`refresh_spans`. Not ported: it touches the closed_front plan cache and ~10 signatures; the gain is only the write-watch/nothing_new scan over large untouched gaps (copies themselves are page-granular already via `Shadow::copy_stale`). Port as its own change with a bench.
 /// Per copy what is refreshed in front of a submission's steps, as
 /// [`written_spans`]'s but of all copies, up to the copy's first write by
 /// shaders in each part of the submission (`Touch::Part`: another begins).
