@@ -3081,8 +3081,11 @@ enum Step {
     /// once per submission, whichever lists ask, until a `Copy` or `Run`
     /// intervenes.
     Refresh(std::sync::Arc<crate::shadow::Shadow>, usize, usize),
-    /// Work that may write title memory.
-    Run(Box<dyn Fn() + Send>),
+    /// Work that may write title memory: the (destination, bytes) it writes
+    /// if known, in which case the submission's one asking goes on told of
+    /// the write (`watch::wrote`); `None`: it may write anywhere, the asking
+    /// ends.
+    Run(Box<dyn Fn() + Send>, Option<(usize, usize)>),
     /// Work that writes host memory only, and the title memory it reads
     /// (from, to; empty for none).
     Host(Box<dyn Fn() + Send>, (usize, usize)),
@@ -4012,7 +4015,7 @@ fn blocked_by(written: &[(usize, usize)], runs: &[&HostList], count: bool) -> Op
                         return Some(WHY_READ);
                     }
                 }
-                Step::Run(_) => return Some(WHY_RUN),
+                Step::Run(..) => return Some(WHY_RUN),
                 Step::Placed(p) => match p.waits(written) {
                     place::Waits::No => {}
                     place::Waits::ForReaders => placed = true,
@@ -4131,7 +4134,7 @@ fn joins_asked() -> (usize, usize) {
 /// those give their shaders, write back or write when they are done, and it
 /// changes no title memory that they read ([`Step::Copy`], [`Step::Run`]).
 pub(crate) fn joinable<'a>(ahead: impl Iterator<Item = &'a HostList>, next: &[&HostList]) -> bool {
-    if next.iter().any(|l| l.deferred().copies.iter().any(|s| matches!(s, Step::Copy(..) | Step::Run(_)))) {
+    if next.iter().any(|l| l.deferred().copies.iter().any(|s| matches!(s, Step::Copy(..) | Step::Run(..)))) {
         return false;
     }
     let ahead: Vec<&HostList> = ahead.collect();
@@ -7174,6 +7177,8 @@ impl Host {
             let mut stale_spans: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)> = Vec::new();
             {
                 let _p2_wonce = crate::phase2_prof::span(crate::phase2_prof::t::SUB_WATCH_ONCE);
+                let cluster = crate::watch::ask_cluster_gap();
+                let mut pieces: Vec<Vec<(usize, usize)>> = Vec::new();
                 let mut seen: ByCopy<(Option<usize>, Option<usize>)> = ByCopy::default();
                 let mut last: (usize, Option<usize>, Option<usize>) = (0, None, None);
                 for list in runs {
@@ -7186,6 +7191,9 @@ impl Host {
                                 let entry = *seen.entry(key).or_insert_with(|| {
                                     let a = shadow.asked_ahead().then(|| {
                                         ranges.push((*address, *address + *len));
+                                        if cluster > 0 {
+                                            pieces.push(Vec::new());
+                                        }
                                         ranges.len() - 1
                                     });
                                     let s = (behind && shadow.writes_pending()).then(|| {
@@ -7200,6 +7208,9 @@ impl Host {
                             if let Some(i) = ask_i {
                                 let r = &mut ranges[i];
                                 *r = (r.0.min(*address), r.1.max(*address + *len));
+                                if cluster > 0 {
+                                    pieces[i].push((*address, *address + *len));
+                                }
                             }
                             if let Some(i) = stale_i {
                                 let s = &mut stale_spans[i];
@@ -7207,6 +7218,28 @@ impl Host {
                             }
                         }
                     }
+                }
+                if cluster > 0 {
+                    let mut clustered: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+                    for mut p in pieces {
+                        p.sort_unstable();
+                        let mut cur: Option<(usize, usize)> = None;
+                        for (s, e) in p {
+                            match &mut cur {
+                                Some(c) if s <= c.1.saturating_add(cluster) => c.1 = c.1.max(e),
+                                _ => {
+                                    if let Some(c) = cur.take() {
+                                        clustered.push(c);
+                                    }
+                                    cur = Some((s, e));
+                                }
+                            }
+                        }
+                        if let Some(c) = cur {
+                            clustered.push(c);
+                        }
+                    }
+                    ranges = clustered;
                 }
             }
             #[cfg(feature = "diagnostics")]
@@ -7291,6 +7324,10 @@ impl Host {
             batch.fill();
             stage.next("submit: the last refreshes");
             batch.flush();
+            // TODO(ww): must stay: the copy-back/landing that follows writes
+            // title memory the journal is not told of (land::piece ->
+            // watch::landing); extending the asking past here would need
+            // landing to call wrote().
             crate::watch::ask_once_end();
         }
         #[cfg(feature = "diagnostics")]
@@ -9167,9 +9204,23 @@ impl HostList {
 
     /// Runs `work` when the list is submitted, in order with its copies.
     /// `work` may write title memory (refreshes after it copy again).
+    // Kept for work whose write range is not known; `CopyMemoryToMemoryX`,
+    // the one caller it had, uses `defer_writing` now.
+    #[allow(dead_code)]
     pub(crate) fn defer(&self, work: impl Fn() + Send + 'static) {
         let mut deferred = self.deferred();
-        deferred.copies.push(Step::Run(Box::new(work)));
+        deferred.copies.push(Step::Run(Box::new(work), None));
+        deferred.title_written();
+        drop(deferred);
+        self.changed_something();
+    }
+
+    /// As [`HostList::defer`], for work known to write `len` bytes of title
+    /// memory at `at`: the submission's one asking goes on told of the write
+    /// (`watch::wrote`), as a [`Step::Copy`] does.
+    pub(crate) fn defer_writing(&self, at: usize, len: usize, work: impl Fn() + Send + 'static) {
+        let mut deferred = self.deferred();
+        deferred.copies.push(Step::Run(Box::new(work), Some((at, len))));
         deferred.title_written();
         drop(deferred);
         self.changed_something();
@@ -9295,11 +9346,11 @@ impl HostList {
                     batch.add(shadow, *address, *len);
                     continue;
                 }
-                Step::Run(work) | Step::Host(work, _) => {
+                Step::Run(work, _) | Step::Host(work, _) => {
                     batch.fill();
                     #[cfg(feature = "diagnostics")]
                     let started = std::time::Instant::now();
-                    if matches!(step, Step::Run(_)) {
+                    if matches!(step, Step::Run(..)) {
                         if !batch.due.is_empty() {
                             batch.refresh_textures();
                         }
@@ -9308,11 +9359,19 @@ impl HostList {
                         crate::port_journal::prep_wrote();
                     }
                     let _step = crate::timeline::span("a step of ours");
+                    let wrote = if let Step::Run(_, w) = step { *w } else { None };
                     work();
-                    // It wrote title memory, where is not known here: the
-                    // submission's one asking ends, later refreshes ask anew.
-                    if matches!(step, Step::Run(_)) {
-                        crate::watch::ask_once_end();
+                    // A Run wrote title memory: if its range is known it is
+                    // told to the journal as `Step::Copy` does, and the
+                    // submission's one asking stands (later refreshes read
+                    // its answer); otherwise it may have written anywhere,
+                    // the asking ends and later refreshes ask anew.
+                    if matches!(step, Step::Run(..)) {
+                        match wrote {
+                            // Known: told to the journal as `Step::Copy` does; the asking stands.
+                            Some((at, len)) if crate::watch::run_keeps_asking() => crate::watch::wrote(at, len),
+                            _ => crate::watch::ask_once_end(),
+                        }
                     }
                     #[cfg(feature = "diagnostics")]
                     {
@@ -10302,7 +10361,7 @@ impl Batch {
                     }
                     Step::GpuWrite(shadow, ..) => Touch::Write(std::sync::Arc::as_ptr(shadow) as usize),
                     Step::Copy(..) if taken(list, i) => Touch::Nothing,
-                    Step::Copy(..) | Step::Run(_) | Step::Placed(_) => break 'steps,
+                    Step::Copy(..) | Step::Run(..) | Step::Placed(_) => break 'steps,
                     _ => Touch::Nothing,
                 });
             }

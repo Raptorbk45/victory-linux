@@ -841,13 +841,31 @@ fn kernel_written(first: usize, last: usize) -> Option<Vec<(usize, u16)>> {
     })
 }
 
-/// Ranges of one submission closer than this are asked about together:
-/// walking the pages between them costs less than another kernel call (a
-/// call that resets written pages costs 30-70 microseconds whatever the
-/// range).
-const AHEAD_GAP: usize = (8 << 20) / PAGE;
-/// The most one asking covers (its answer needs 8 bytes per 4 KiB page).
-const AHEAD_MAX: usize = (1 << 30) / PAGE;
+/// Ranges of one submission closer than this (in 64 KiB pages) are asked
+/// about together: walking the pages between them costs less than another
+/// kernel call (a call that resets written pages costs 30-70 microseconds
+/// whatever the range). `VICTORY_AHEAD_GAP_KB=<KiB>`, default 1024 (1 MiB);
+/// the old value was 8192. The kernel walks every page table entry between
+/// the pieces of a run, so a large gap makes each asking cost the span, not
+/// the written pages; 0 asks only pieces that touch or overlap.
+fn ahead_gap() -> usize {
+    static GAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *GAP.get_or_init(|| {
+        let kb = std::env::var("VICTORY_AHEAD_GAP_KB").ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1024);
+        (kb << 10) / PAGE
+    })
+}
+
+/// The most one asking covers (its answer needs 8 bytes per 4 KiB page):
+/// `VICTORY_AHEAD_MAX_MB=<MiB>`, default 128 (the old value was 1024), at
+/// least 1 MiB.
+fn ahead_max() -> usize {
+    static MAX: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *MAX.get_or_init(|| {
+        let mb = std::env::var("VICTORY_AHEAD_MAX_MB").ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(128);
+        (mb.max(1) << 20) / PAGE
+    })
+}
 /// Asks the kernel about many ranges `(start, end)` at once, before the
 /// [`writes`] of each: ranges close together are one asking, and `writes`
 /// then answers from the journal until [`ask_ahead_done`]. The world's
@@ -864,7 +882,7 @@ fn ask_ahead_held(ranges: &[(usize, usize)], held: bool) {
         .iter()
         // Not view memory known by its bits: the kernel would refuse the
         // asking (and, asked together with others, theirs).
-        .filter(|r| r.0 < r.1 && !published(r.0, r.1) && !refused_as_view(r.0, r.1))
+        .filter(|r| r.0 < r.1 && !published(r.0, r.1) && !refused_ahead(r.0, r.1))
         .map(|&(start, end)| (start / PAGE, end.div_ceil(PAGE)))
         .collect();
     if pieces.len() < 2 {
@@ -877,6 +895,7 @@ fn ask_ahead_held(ranges: &[(usize, usize)], held: bool) {
         return;
     }
     let _all = (!held).then(Asking::hold_all);
+    let (gap, max) = (ahead_gap(), ahead_max());
     let (mut asked, mut written) = (Vec::new(), Vec::new());
     let mut runs = Vec::new();
     let mut i = 0;
@@ -885,8 +904,8 @@ fn ask_ahead_held(ranges: &[(usize, usize)], held: bool) {
         let mut last = pieces[i].1;
         let mut k = i + 1;
         while k < pieces.len()
-            && pieces[k].0 <= last + AHEAD_GAP
-            && last.max(pieces[k].1) - first <= AHEAD_MAX
+            && pieces[k].0 <= last + gap
+            && last.max(pieces[k].1) - first <= max
         {
             last = last.max(pieces[k].1);
             k += 1;
@@ -951,6 +970,31 @@ fn refused_as_view(start: usize, end: usize) -> bool {
         port6_count(P6_NOT_ASKED, 1);
     }
     refused
+}
+
+/// `VICTORY_AHEAD_SKIP_PROTECTED` (default on; `=0` as before): whether a
+/// range's blocks we made read-only (view memory the kernel refuses) are
+/// left out of the ahead askings. Asking ahead about one failed the whole
+/// run, which was then asked again by halves; left out, it is left to
+/// [`writes`], which sends it to the guards (see `PROTECTED.any` there).
+fn ahead_skip_protected() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_AHEAD_SKIP_PROTECTED").is_none_or(|v| v != "0"))
+}
+
+/// Whether the ahead askings of [`ask_ahead`]/[`ask_once`] should leave
+/// `[start, end)` out: known view memory ([`refused_as_view`]), or, with
+/// [`ahead_skip_protected`], a block we made read-only. Such a range is left
+/// to [`writes`], which goes to the guards at once.
+fn refused_ahead(start: usize, end: usize) -> bool {
+    if refused_as_view(start, end) {
+        return true;
+    }
+    if !light() || !ahead_skip_protected() {
+        return false;
+    }
+    let (first, last) = (start / BLOCK, end.div_ceil(BLOCK));
+    PROTECTED.any(first, last)
 }
 
 /// Since the last frame line: the kernel askings that took a millisecond
@@ -1129,6 +1173,23 @@ pub(crate) fn once() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_ASK_ONCE").is_none_or(|v| v != "0"))
 }
 
+/// With [`once`]: the largest hole (bytes) between two refreshed pieces of
+/// one host copy that still count as one range of the submission's asking
+/// (`VICTORY_ASK_CLUSTER_KB=<KiB>`, default 1024; `0`: the whole span of
+/// each copy as one range, as before). The kernel walks the span, so a
+/// 174 MB heap refreshed in 20 scattered places was one 174 MB asking;
+/// pieces farther apart than this are asked about separately. Every
+/// refreshed piece lies in some cluster (their union holds all the pieces),
+/// so [`Ahead::holds`] still answers from the journal; what falls outside
+/// the asked-ahead ranges is asked by [`writes`] per range, as always.
+pub(crate) fn ask_cluster_gap() -> usize {
+    static GAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *GAP.get_or_init(|| {
+        let kb = std::env::var("VICTORY_ASK_CLUSTER_KB").ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1024);
+        kb << 10
+    })
+}
+
 /// With [`once`]: asks about `ranges` (everything a submission's lists
 /// refresh) as [`ask_ahead`] does, and lets that asking stand until
 /// [`ask_once_end`].
@@ -1166,7 +1227,7 @@ fn ask_rest(ranges: &[(usize, usize)], held: bool) {
     let mut held_ahead = Ahead::new();
     held_ahead.set(std::mem::take(&mut ahead));
     for &(start, end) in ranges {
-        if start >= end || published(start, end) || refused_as_view(start, end) {
+        if start >= end || published(start, end) || refused_ahead(start, end) {
             continue;
         }
         let (first, last) = (start / PAGE, end.div_ceil(PAGE));
@@ -1290,6 +1351,17 @@ pub(crate) fn ask_once_end() {
     }
 }
 
+/// Whether a `Step::Run` of known write range keeps the submission's one
+/// asking (`VICTORY_RUN_KEEP_ASK`; on by default, `=0` ends the asking at
+/// every `Run`, as before): its write is told to the journal ([`wrote`]) as
+/// `Step::Copy` does, instead of ending the asking. The risk: a stale read
+/// if the written range is not noticed (the same mechanism `Step::Copy`
+/// uses).
+pub(crate) fn run_keeps_asking() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_RUN_KEEP_ASK").is_none_or(|v| v != "0"))
+}
+
 /// We wrote title memory `[at, at + len)` while a submission's one asking
 /// stands (the title's buffer copies, done at submission): its pages count
 /// as written after that asking, so the refreshes that follow copy them.
@@ -1332,6 +1404,12 @@ fn elsewhere(at: usize, len: usize) -> Vec<(usize, Vec<usize>)> {
 /// fails, as a run across two reservations or into memory that is not
 /// write-watched does. A piece alone is left to [`writes`]. Adds what was
 /// asked to `asked` and the pages found written to `written`.
+///
+/// TODO(ww): `first..max(last)` covers the holes between the pieces; with
+/// [`ahead_gap`] those are at most its value per run. Asking once per piece
+/// instead (not covering the holes) is what `VICTORY_AHEAD_GAP_KB=0` gives.
+/// When `kernel_written` fails, the fallback by halves asks again over
+/// subspans, so the pages the run covers are scanned more than once.
 fn ask_run(pieces: &[(usize, usize)], asked: &mut Vec<(usize, usize)>, written: &mut Vec<(usize, u16)>) {
     if pieces.len() < 2 {
         return;
@@ -1405,6 +1483,9 @@ pub(crate) fn writes(start: usize, end: usize, guarded: bool) -> Option<(u64, Ve
     let mut guards_asked = false;
     // (View memory read-only by our hand: the kernel would refuse. With
     // renderer port #6 also view memory known as such, [`VIEWS`].)
+    // TODO(ww): enabling the VIEWS shortcut here without port_guard was not
+    // done: VIEWS is only kept up to date with port_guard on, and its
+    // recovery path (VIEWS.clear when the guards find no view) depends on it.
     let protected = guarded && light() && PROTECTED.any(first, last);
     let viewed = guarded && !protected && known_views(first, last);
     if viewed {
