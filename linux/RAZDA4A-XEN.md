@@ -224,3 +224,27 @@ single-thread ~40ms es el piso duro), pero **la fluidez mejora** por el thread a
 
 ### Config final (best-cpu)
 `THIN_THREADS=6 LAND_THREADS=3 SKIP_PIPELINES= WC_KEEP_STORES=1 TEXTURE_MAX_SIZE=2048`
+
+## WHAT LIMITS FPS (advisor) — portado desde VIctory-NVIDIA
+
+### Qué es
+Una línea al pie del HUD que dice **qué limita el frame rate ahora** y de qué color:
+- `CPU IS THE LIMIT: GPU X OF Y MS` (verde) — la GPU va ociosa, el submit es el cuello.
+- `GPU MAXED: BUSY X OF Y MS` (naranja) — la GPU saturada.
+- `VRAM FULL X/Y GiB` (rojo) — thrashing de VRAM.
+- `PROCESSING SHADERS: N BEING MADE` (amarillo) — solo durante el warm-up.
+
+### Resultado en nuestro rig
+`CPU IS THE LIMIT: GPU 40 OF 74 MS` — **confirma** que el cuello es el submit
+single-thread (~40 ms), con la GPU a ~54% de la frame. La VRAM no es el límite
+(aunque droppee ~300 draws por el pipeline del `best`).
+
+### Implementación
+- Port de `VIctory-NVIDIA` commit `437aa65` (el `Advisor`), adaptado al `Snapshot`
+  de RAZDA4A (que ya tenía fps/frame_ms/gpu_ms/submit_ms/dropped/vram).
+- `advisor_line(snapshot)` decide la causa: `making > 0` → shaders; VRAM ≥ 97%
+  del budget → VRAM; `gpu_ms ≥ frame_ms*0.85` → GPU; si no → CPU.
+- **Ojo que corregimos**: el original disparaba "PROCESSING SHADERS" con
+  `dropped ≥ 1`, pero el `best` droppea ~263 persistente → enmascaraba el "CPU".
+  Lo cambiamos a solo `making > 0` (compilación activa).
+- Un campo `making` agregado al `Snapshot` (lee `crate::pipeline::making()`).
