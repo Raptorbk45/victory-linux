@@ -249,29 +249,37 @@ single-thread (~40 ms), con la GPU a ~54% de la frame. La VRAM no es el límite
   Lo cambiamos a solo `making > 0` (compilación activa).
 - Un campo `making` agregado al `Snapshot` (lee `crate::pipeline::making()`).
 
-## CAUSA RAÍZ del cuello de CPU (cerrado) — write-watch de Wine por page faults
+## CAUSA RAÍZ del cuello de CPU — write-watch: Wine ya usa userfaultfd, el costo está en el emulador
 
-### El hallazgo (de Project-507, confirmado con nuestro advisor)
-El emulador vigila qué páginas de la memoria del juego se escribieron (el mecanismo
-central del copy-back). **Windows lo hace gratis** (`VirtualAlloc(MEM_WRITE_WATCH)`),
-**Wine lo falsifica con page faults** (mprotect → SIGSEGV → handler), y eso cuesta
-mucho CPU. Nuestro `preparing` (~48 ms) no es "copies" puro: es el write-watch
-atendiendo page faults, con la GPU ociosa a ~54%.
+### El hallazgo (corregido por la investigación de Claude, `runs/claude-writewatch.md`)
+El emulador vigila qué páginas de la memoria del juego se escribieron. **Windows lo hace
+gratis** (`VirtualAlloc(MEM_WRITE_WATCH)`). La hipótesis inicial de que "Wine lo falsifica
+con page faults (SIGSEGV)" es **INCORRECTA**: Wine 11.22 (`cachyos-extra-v3`) compila
+`USE_UFFD_WRITEWATCH` y usa **userfaultfd (WP_ASYNC) + PAGEMAP_SCAN** — las escrituras del
+juego NO generan SIGSEGV.
+
+### El costo real (en el emulador, no en Wine)
+- `PAGEMAP_SCAN` camina **todo el rango** (`min..max`), no solo las páginas sucias:
+  `host.rs:7197-7207`, `watch.rs:848-850` (`AHEAD_GAP`/`AHEAD_MAX`), `:1335-1352`.
+- `GetWriteWatch` con RESET reprotege PTEs → **minor faults** por página re-escrita.
+- Los **guards** del emulador (`PAGE_GUARD`/`PAGE_READONLY` + VEH) y `safecopy`
+  (`rep movsb`) **sí son SIGSEGV** — ahí van los page faults reales.
 
 ### Evidencia
 - Advisor portado dice `CPU IS THE LIMIT: GPU 40 OF 74` (GPU ~54%).
 - El `preparing` no baja con nada (THIN, LAND, WC_KEEP_STORES, CPU optimizations,
-  XMEM_WATCH_MIN_KB) porque el costo es el write-watch, no las copies.
-- Project-507: "it won't bring Linux up to Windows' speed. This needs work on the
-  emulator itself."
+  XMEM_WATCH_MIN_KB) porque el costo es el span + guards, no las copies.
 
 ### Lo descartado
-- `XMEM_WATCH_MIN_KB` (Project-507 `3c69f9e`): lo portamos, se activó (2 bloques),
-  **no movió el fps** — y en Wine el "extra write tracking" suma page faults. Revertido.
+- `XMEM_WATCH_MIN_KB` (Project-507 `3c69f9e`): portado, se activó (2 bloques),
+  **no movió el fps**. Revertido.
 - `BURY_ASIDE` / `SHARED_LOOKUPS` (Project-507): ya estaban en RAZDA4A como
   `VICTORY_BURY_ASYNC` (default ON) y el shared lock de shadow.rs.
+- "Wine más nuevo / parche userfaultfd": **ya activo** (`UFFD_FEATURE_WP_ASYNC`).
 
-### Caminos posibles (a investigar)
-1. **`userfaultfd`** en Wine para el write-watch (nativo Linux, en vez de SIGSEGV).
-2. Parche al emulador para trackear writes sin page faults.
-3. Wine más nuevo que ya use `userfaultfd` para `MEM_WRITE_WATCH`.
+### Plan de ataque (del doc de Claude, §4)
+1. **Partir el span** (`host.rs:7197-7207`, `watch.rs:1335-1352`, bajar `AHEAD_GAP`/`AHEAD_MAX`).
+2. **Guards/safecopy** (`VICTORY_GUARD_REST`, `VICTORY_LAND_BESIDE`, `VICTORY_SAFE_COPY`).
+3. **Reducir `ask_once_end`** (`host.rs:9315`, `:7294`).
+4. Parches de Wine + THP — **descartados** (riesgoso, fuera de alcance).
+
