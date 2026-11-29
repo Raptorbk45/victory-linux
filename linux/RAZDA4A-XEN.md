@@ -193,3 +193,34 @@ dxvk-sarek) no está tuneado para este juego. **Wine 11.22 sigue siendo la ruta.
   Proton-CachyOS-viewtree/files/bin/wineserver` y en `/usr/share/steam/
   compatibilitytools.d/proton-cachyos-slr/files/bin/wineserver` (backup en
   `/tmp/wineserver-stock-933.bak`).
+
+## best-cpu build (best + optimizaciones de CPU del Wave 14.1)
+
+### Qué se hizo
+Desde `best` (f8bbae3 + #506 + open-world-fix) creamos `best-cpu` y cherry-pickeamos
+6 commits de CPU-perf del `origin/dev` (Wave 14.1):
+
+| commit | qué |
+|---|---|
+| `4aa59e6` | thread affinity → steer threads a cores físicos (single-CCD SMT, nuestro 5600X) |
+| `56c3080` | fused AVX2 Shadow::take |
+| `77d7fd4` | skip GUARDS write lock |
+| `1e20579` | scoped barriers, UAV dedup, HostList pool |
+| `314a6e5` | RELAY_COPY default + coalesce |
+| `521ab88` | lean card compares |
+
+Salteados (conflictúan con features Wave 14.1): `491bbc7` (caches), `eb3057f` (XaviFortes).
+
+Más `VICTORY_WC_KEEP_STORES=1` (el código ya estaba en `best`, solo hay que setear el env).
+
+### Resultado
+- **Fluido** (thread affinity reduce micro-stutter) + **sin texturas negras**.
+- fps ~15-17.6, drops ~300, preparing ~40-48ms.
+
+### Aprendizaje clave
+`WC_KEEP_STORES=1` da **texturas negras SOLO en el Wave 14.1** (interacción con reserved-tiles/PRT).
+En `best` funciona bien. Las optimizaciones de CPU no suben el fps promedio (el submit
+single-thread ~40ms es el piso duro), pero **la fluidez mejora** por el thread affinity.
+
+### Config final (best-cpu)
+`THIN_THREADS=6 LAND_THREADS=3 SKIP_PIPELINES= WC_KEEP_STORES=1 TEXTURE_MAX_SIZE=2048`
