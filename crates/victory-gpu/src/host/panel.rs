@@ -26,7 +26,7 @@ const GLYPH: (u32, u32) = (5, 7);
 
 /// Logical canvas dimensions (1x at <=1600p, 2x at 4K).
 const BASE_W: u32 = 540;
-const BASE_H: u32 = 354;
+const BASE_H: u32 = 368;
 
 /// How many recent frames the live frame-time graph keeps.
 const HISTORY: usize = 172;
@@ -498,6 +498,8 @@ struct Snapshot {
     max_ms: f64,
     draws: u64,
     dropped: u64,
+    /// Pipelines being made right now (the shader-compile sign of the advisor).
+    making: u64,
     width: u32,
     height: u32,
     gpu_name: String,
@@ -570,6 +572,24 @@ fn trunc(s: &str, max: usize) -> String {
 }
 
 /// Paints the full colour HUD canvas.
+/// One line: what holds the frame rate back now, and its colour (the FPS advisor).
+fn advisor_line(s: &Snapshot) -> (String, [u8; 3]) {
+    // Pipelines actively being made are the limit only while that lasts; the
+    // steady-state dropped draws (the `best` build's ~300) are not compiling.
+    if s.making > 0 {
+        return (format!("PROCESSING SHADERS: {} BEING MADE", s.making), YELLOW);
+    }
+    if let Some((used, budget)) = s.vram_local {
+        if budget != 0 && used as f64 >= budget as f64 * 0.97 {
+            return (format!("VRAM FULL {:.1}/{:.1} GiB: SWAPPING", gib(used), gib(budget)), RED);
+        }
+    }
+    if s.gpu_ms >= s.frame_ms * 0.85 {
+        return (format!("GPU MAXED: BUSY {:.0} OF {:.0} MS", s.gpu_ms, s.frame_ms), ORANGE);
+    }
+    (format!("CPU IS THE LIMIT: GPU {:.0} OF {:.0} MS", s.gpu_ms, s.frame_ms), GREEN)
+}
+
 fn paint_hud(s: &Snapshot) -> Canvas {
     let mut c = Canvas::new(BASE_W, BASE_H, BG);
     c.border(0, 0, BASE_W, BASE_H, BORDER);
@@ -694,6 +714,10 @@ fn paint_hud(s: &Snapshot) -> Canvas {
         s.sys_ram_used_gb, s.sys_ram_total_gb, s.sys_commit_gb
     );
     c.text_sep(val_x, 328, 2, WHITE, &trunc(&ram_line, max_chars));
+
+    // 7. What limits the frame rate now (the FPS advisor).
+    let (advice, col) = advisor_line(s);
+    c.text_sep(14, 348, 2, col, &trunc(&advice, 43));
 
     c
 }
@@ -869,6 +893,7 @@ impl Panel {
             max_ms: self.worst,
             draws: c[10].round() as u64,
             dropped: c[8].round() as u64,
+            making: crate::pipeline::making(),
             width: self.last_size.0,
             height: self.last_size.1,
             gpu_name,
@@ -1048,6 +1073,7 @@ mod tests {
             max_ms: 95.0,
             draws: 8903,
             dropped: 0,
+            making: 0,
             width: 2560,
             height: 1440,
             gpu_name: "AMD RADEON RX 9070 XT".into(),
@@ -1096,6 +1122,57 @@ mod tests {
         assert_eq!(panel_origin(Corner::BottomLeft, (1920, 1080), (540, 354)), (0, 726));
         assert_eq!(panel_origin(Corner::BottomRight, (1920, 1080), (540, 354)), (1380, 726));
         assert_eq!(panel_origin(Corner::TopRight, (300, 200), (540, 354)), (0, 0));
+    }
+
+    fn snap() -> Snapshot {
+        Snapshot {
+            fps: 20.0,
+            frame_ms: 50.0,
+            gpu_ms: 46.0,
+            gpu_pct: 92,
+            submit_ms: 40.0,
+            low1_fps: 10.0,
+            max_ms: 60.0,
+            draws: 4000,
+            dropped: 0,
+            making: 0,
+            width: 1920,
+            height: 1080,
+            gpu_name: "AMD".into(),
+            vram_local: Some((6 << 30, 10 << 30)),
+            vram_dedicated: Some(12 << 30),
+            vram_shared: Some(1 << 30),
+            vram_rt_gb: 1.0,
+            vram_tex_gb: 2.0,
+            vram_buf_gb: 1.0,
+            vram_bvh_gb: 0.5,
+            vram_other: None,
+            cpu_name: "Ryzen".into(),
+            cpu_pct: 80.0,
+            cores_pct: vec![80.0],
+            proc_ram_gb: 1.0,
+            sys_ram_used_gb: 10.0,
+            sys_ram_total_gb: 32.0,
+            sys_commit_gb: 12.0,
+            history_ms: vec![50.0],
+        }
+    }
+
+    #[test]
+    fn the_advisor_names_what_limits_the_frame_rate() {
+        assert_eq!(advisor_line(&snap()).0, "GPU MAXED: BUSY 46 OF 50 MS");
+        assert_eq!(
+            advisor_line(&Snapshot { gpu_ms: 20.0, ..snap() }).0,
+            "CPU IS THE LIMIT: GPU 20 OF 50 MS"
+        );
+        assert_eq!(
+            advisor_line(&Snapshot { making: 40, ..snap() }).0,
+            "PROCESSING SHADERS: 40 BEING MADE"
+        );
+        assert_eq!(
+            advisor_line(&Snapshot { gpu_ms: 20.0, vram_local: Some((10 << 30, 10 << 30)), ..snap() }).0,
+            "VRAM FULL 10.0/10.0 GiB: SWAPPING"
+        );
     }
 }
 
