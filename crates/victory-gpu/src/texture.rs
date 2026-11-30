@@ -1782,14 +1782,14 @@ pub(crate) fn gpu_mapped(at: *const u8, len: usize) -> bool {
 /// Whether `[at, at + len)` is committed memory (streamed textures may be
 /// unmapped until their pages arrive).
 pub(crate) fn committed(at: *const u8, len: usize) -> bool {
-    if by_query() {
-        return committed_by_query(at, len);
-    }
     if len == 0 {
         return true;
     }
     if let Some(there) = crate::um::lazy::there(at as usize, len) {
         return there;
+    }
+    if by_query() {
+        return committed_by_query(at, len);
     }
     let (there, of) = readable(at as usize, len, true);
     there == of
@@ -1891,6 +1891,13 @@ fn committed_by_query(at: *const u8, len: usize) -> bool {
     let mut p = at as usize;
     let end = p + len;
     while p < end {
+        // A bound (pending or real) page is committed for a texture's sake:
+        // touching it makes it real through the lazy handler. Inert with um off.
+        let bound = crate::um::lazy::bound_run(p, end - p);
+        if bound != 0 {
+            p += bound;
+            continue;
+        }
         // SAFETY: plain data filled in by the query.
         let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: a valid out pointer of the right size.
@@ -1961,6 +1968,14 @@ pub(crate) fn mapped_bytes(at: *const u8, len: usize) -> u64 {
     }
     let (mut p, mut there) = (start, 0u64);
     while p < end {
+        // A bound (pending or real) page counts as committed bytes here:
+        // touching it makes it real through the lazy handler. Inert with um off.
+        let bound = crate::um::lazy::bound_run(p, end - p);
+        if bound != 0 {
+            there += bound as u64;
+            p += bound;
+            continue;
+        }
         // SAFETY: plain data filled in by the query.
         let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: a valid out pointer of the right size.

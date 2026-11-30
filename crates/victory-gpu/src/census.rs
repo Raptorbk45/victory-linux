@@ -254,6 +254,7 @@ fn guard_run(first: usize, end: usize) -> u64 {
     let mut armed = 0;
     let mut at = first * PAGE;
     let end = end * PAGE;
+    // xmem (opt, no bloquea zero-copy): a lazy-pending page is not VirtualProtect-able; watch already notes it protected without protecting (protect_here), so it is not guarded.
     while at < end {
         let mut m: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: a query of any address; the out struct is ours.
@@ -284,6 +285,7 @@ fn set_guard(at: usize, len: usize, guard: bool) -> bool {
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, VirtualProtect, VirtualQuery,
     };
+    // xmem (opt, no bloquea zero-copy): a lazy-pending page is not VirtualProtect-able; watch already notes it protected without protecting (protect_here), so it is not guarded.
     let mut m: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: a query of any address; the out struct is ours.
     if unsafe { VirtualQuery(at as _, &mut m, std::mem::size_of_val(&m)) } == 0

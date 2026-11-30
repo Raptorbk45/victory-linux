@@ -61,6 +61,13 @@ fn readable(at: usize, most: usize) -> usize {
     use windows_sys::Win32::System::Memory::*;
     let mut end = at;
     while end < at + most {
+        // A bound (pending or real) page is readable: touching it makes it
+        // real through the lazy handler. Inert with um off (`bound_run` is 0).
+        let bound = crate::um::lazy::bound_run(end, at + most - end);
+        if bound != 0 {
+            end += bound;
+            continue;
+        }
         // SAFETY: a plain query.
         let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: as above.

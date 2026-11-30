@@ -643,6 +643,7 @@ pub(crate) fn beside_page(page: usize) -> Option<(usize, [usize; 8])> {
 /// one's state: a millisecond in the title's big blocks, so ask when a
 /// copy is made, not when it is used).
 pub(crate) fn private_whole(at: usize, len: usize) -> bool {
+    // xmem (opt, no bloquea zero-copy): a lazy-pending page reads as MEM_RESERVE here, so this takes the safe path; with um active the unified path (um::place_for) covers this memory instead.
     // SAFETY: plain data filled in by the query.
     let mut info: mem::MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: a valid out pointer of the right size.
@@ -1140,6 +1141,7 @@ fn kind_of(at: usize, len: usize, known: &mut Vec<(usize, usize)>) -> usize {
     if known.iter().any(|&(from, to)| from <= at && end <= to) {
         return 0;
     }
+    // xmem (opt, no bloquea zero-copy): a lazy-pending page reads as MEM_RESERVE here, so this takes the safe path; with um active the unified path (um::place_for) covers this memory instead.
     // SAFETY: plain data filled in by the query.
     let mut info: mem::MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: a valid out pointer of the right size.

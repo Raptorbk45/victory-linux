@@ -575,6 +575,7 @@ pub extern "C" fn _wfsopen(path: *const u16, mode: *const u16, share: i32) -> Fi
     )
 }
 
+// xmem: ReadFileScatter/WriteFileGather and direct NtReadFile/NtWriteFile from the title are not hooked (no HLE export to wrap; ntdll is not intercepted): a pending lazy page there fails with ERROR_NOACCESS. no factible sin ejecutar: not seen in the title's imports (verify with a run).
 // Kernel reads into title memory. The GPU side leaves blocks of title GPU
 // buffers read-only to see the title's next write, and the kernel's writes
 // fail there instead of faulting into its handler; the title's
@@ -653,6 +654,45 @@ pub extern "C" fn fwrite(
     host!("ucrtbase.dll", "fwrite": extern "C" fn(*const u8, usize, usize, File) -> usize)(
         buffer, size, count, stream,
     )
+}
+
+pub extern "system" fn ReadFileEx(
+    file: *mut c_void,
+    buffer: *mut u8,
+    len: u32,
+    overlapped: *mut c_void,
+    completion: *mut c_void,
+) -> i32 {
+    let _writing = victory_gpu::kernel_writing(buffer as usize, len as usize);
+    // shortcut: a read that goes on after the call (overlapped) is written
+    // into pages the kernel has locked by now: it lands all the same, but a
+    // refresh that guards its blocks before it does will not see it.
+    host!("kernel32.dll", "ReadFileEx": extern "system" fn(*mut c_void, *mut u8, u32, *mut c_void, *mut c_void) -> i32)(
+        file, buffer, len, overlapped, completion,
+    )
+}
+
+pub extern "system" fn WriteFileEx(
+    file: *mut c_void,
+    buffer: *const u8,
+    len: u32,
+    overlapped: *mut c_void,
+    completion: *mut c_void,
+) -> i32 {
+    victory_gpu::kernel_will_read(buffer as usize, len as usize);
+    host!("kernel32.dll", "WriteFileEx": extern "system" fn(*mut c_void, *const u8, u32, *mut c_void, *mut c_void) -> i32)(
+        file, buffer, len, overlapped, completion,
+    )
+}
+
+pub extern "C" fn _read(fd: i32, buffer: *mut u8, count: u32) -> i32 {
+    let _writing = victory_gpu::kernel_writing(buffer as usize, count as usize);
+    host!("ucrtbase.dll", "_read": extern "C" fn(i32, *mut u8, u32) -> i32)(fd, buffer, count)
+}
+
+pub extern "C" fn _write(fd: i32, buffer: *const u8, count: u32) -> i32 {
+    victory_gpu::kernel_will_read(buffer as usize, count as usize);
+    host!("ucrtbase.dll", "_write": extern "C" fn(i32, *const u8, u32) -> i32)(fd, buffer, count)
 }
 
 pub extern "C" fn fopen(path: *const c_char, mode: *const c_char) -> File {
@@ -830,6 +870,10 @@ pub(crate) fn module() -> HleModule {
     if victory_gpu::um::active() {
         exports.push(hle_export!(WriteFile));
         exports.push(hle_export!(fwrite));
+        exports.push(hle_export!(ReadFileEx));
+        exports.push(hle_export!(WriteFileEx));
+        exports.push(hle_export!(_read));
+        exports.push(hle_export!(_write));
     }
     HleModule {
         name: "files",

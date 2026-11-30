@@ -681,6 +681,7 @@ fn log_memory_map() {
     let mut regions: Vec<Region> = Vec::new();
     let mut at = 0usize;
     loop {
+        // xmem (opt, no bloquea zero-copy): diagnostics only; a lazy-pending page reads as MEM_RESERVE here, which this map tallies as reserved.
         // SAFETY: plain data filled in by the query.
         let mut m: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: a valid out pointer of the right size.
@@ -1564,6 +1565,7 @@ pub(crate) fn log(frames: f64) {
         use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
         let known = KINDS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get(&src).copied();
         let kind = known.unwrap_or_else(|| {
+            // xmem (opt, no bloquea zero-copy): diagnostics only; a lazy-pending page reads as MEM_RESERVE here, so its kind is reported as reserved.
             // SAFETY: plain data filled in by the query.
             let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
             // SAFETY: a valid out pointer of the right size.

@@ -227,6 +227,7 @@ fn open_region(device: &ID3D12Device, at: u64, end: u64) -> Result<Region, (usiz
 
 /// Whether every page of `[at, at + len)` is committed.
 fn committed(at: usize, len: usize) -> bool {
+    // xmem (opt, no bloquea zero-copy): a lazy-pending page reads as MEM_RESERVE here, so this takes the safe path; with um active the unified path (um::place_for) covers this memory instead.
     let mut here = at;
     while here < at + len {
         // SAFETY: plain data filled in by the query.

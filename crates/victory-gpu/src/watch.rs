@@ -3257,6 +3257,7 @@ fn is_view(start: usize, end: usize) -> bool {
         if crate::um::holds(at, 1) {
             return true;
         }
+        // xmem (opt, no bloquea zero-copy): a lazy-pending page is a view here; `um::holds` above already answers for it.
         // SAFETY: plain data filled in by the query.
         let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: a valid out pointer of the right size.
@@ -3545,6 +3546,7 @@ fn uncommitted_end(block: usize) -> usize {
     use windows_sys::Win32::System::Memory::{
         MEM_FREE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, VirtualQuery,
     };
+    // xmem (opt, no bloquea zero-copy): a lazy-pending page reads as MEM_RESERVE here and is rightly a hole: it is not mapped yet, so this conservative answer is kept (`look_at_holes` must not take it for filled).
     // SAFETY: plain data filled in by the query.
     let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: a valid out pointer of the right size.
@@ -4020,6 +4022,7 @@ fn readable_view(at: usize) -> bool {
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEM_MAPPED, MEMORY_BASIC_INFORMATION, PAGE_READONLY, PAGE_READWRITE, VirtualQuery,
     };
+    // xmem (opt, no bloquea zero-copy): a lazy-pending page reads as MEM_RESERVE here, so this answers false; the fault handlers materialize it through `lazy`/`touched` before a read is let through.
     // SAFETY: plain data filled in by the query.
     let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: a valid out pointer of the right size.
@@ -4196,6 +4199,7 @@ pub fn title_memory_freed(at: usize, len: usize) {
 fn allocation_end(at: usize, inside: usize) -> usize {
     use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
     let ask = |address: usize| {
+        // xmem (opt, no bloquea zero-copy): a lazy-pending page is still part of its allocation (same AllocationBase), so the reserved placeholder does not cut the allocation short.
         // SAFETY: plain data filled in by the query.
         let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: a valid out pointer of the right size.
@@ -4376,6 +4380,7 @@ fn rearm_guard(at: Option<usize>) -> bool {
     };
     let done = at.is_some_and(|at| {
         let page = at / KERNEL_PAGE * KERNEL_PAGE;
+        // xmem (opt, no bloquea zero-copy): a lazy-pending page is reserved, not committed, and cannot carry PAGE_GUARD; the fault handler materializes it through `lazy`/`touched` before this, so no guard is left behind.
         // SAFETY: plain data filled in by the query.
         let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
         let mut old = 0;
@@ -4412,6 +4417,7 @@ fn writable(at: usize) -> bool {
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_READWRITE, VirtualQuery,
     };
+    // xmem (opt, no bloquea zero-copy): a lazy-pending page reads as MEM_RESERVE here; the fault handlers materialize it through `lazy`/`touched` first, so claiming it writable now would let an unmaterialized page fault again.
     // SAFETY: plain data filled in by the query.
     let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: a valid out pointer of the right size.
