@@ -576,6 +576,13 @@ pub fn lazy_binds() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_UM_LAZY").is_none_or(|v| v != "0"))
 }
 
+/// Whether the card is NOT shown pages at bind (`bind` without `want`): they are shown by
+/// the `want` hooks of the GPU use sites. Opt-in: `VICTORY_UM_HIDE=1` (needs `lazy_binds()`).
+pub fn hidden_binds() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| lazy_binds() && std::env::var_os("VICTORY_UM_HIDE").is_some_and(|v| v == "1"))
+}
+
 pub fn unbind(at: usize, len: usize) -> Option<bool> {
     if get().is_none() || !aligned(at, len) {
         return None;

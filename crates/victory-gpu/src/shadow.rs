@@ -5763,7 +5763,23 @@ pub(crate) fn spans() -> Vec<(u64, u64, bool)> {
 /// len)`, made on first use. A `len` of 0 or 1 is an ask without a length
 /// (a root view: the caller reads on to the copy's end).
 pub(crate) fn find(address: u64, len: u64) -> Option<Arc<Shadow>> {
-    lookup(address, len, false)
+    card_reads(lookup(address, len, false), address, len)
+}
+
+/// Shows the card the pages of a range it is about to read in place
+/// (`crate::um::lazy::want`): the `want` hooks of the GPU use sites.
+fn card_reads(found: Option<Arc<Shadow>>, address: u64, len: u64) -> Option<Arc<Shadow>> {
+    if let Some(shadow) = &found
+        && shadow.place.is_some()
+    {
+        if len <= 1 && shadow.window {
+            crate::um::lazy::want_onward(address as usize);
+        } else {
+            let len = if len <= 1 { shadow.left(address) } else { len };
+            crate::um::lazy::want(address as usize, len as usize);
+        }
+    }
+    found
 }
 
 /// As [`find`], for an ask that is done with the copy when its list has
@@ -5788,7 +5804,7 @@ pub(crate) fn find_any(address: u64, len: u64) -> Option<Arc<Shadow>> {
     if !fine() {
         return find(address, len);
     }
-    lookup(address, len, true)
+    card_reads(lookup(address, len, true), address, len)
 }
 
 /// The copy [`find`] gives for a range inside a title buffer, if it was made.

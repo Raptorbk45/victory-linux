@@ -1908,11 +1908,14 @@ impl State {
             return 0;
         }
         if kind == USER_ROOT_ADDRESS || kind == USER_ROOT_ADDRESS + 1 {
-            return match self.roots_ref(compute).get(usize::from(slot)) {
-                Some(&Root::View(address)) if kind == USER_ROOT_ADDRESS => address as u32,
-                Some(&Root::View(address)) => (address >> 32) as u32,
+            let address = match self.roots_ref(compute).get(usize::from(slot)) {
+                Some(&Root::View(address)) => address,
                 _ => 0,
             };
+            if address != 0 && crate::um::covers(address, 4) {
+                crate::um::lazy::want_onward(address as usize);
+            }
+            return if kind == USER_ROOT_ADDRESS { address as u32 } else { (address >> 32) as u32 };
         }
         if kind == USER_VIEW_BIAS {
             // The view begins on 16 bytes of the copy the address finds
@@ -1940,6 +1943,9 @@ impl State {
                 };
                 tracing::warn!(slot, dword, ?view, "a shader takes the address of a buffer view that is not there: it reads 0");
             }
+        }
+        if address != 0 && crate::um::covers(address, 4) {
+            crate::um::lazy::want_onward(address as usize);
         }
         if kind == USER_VIEW_ADDRESS {
             address as u32
@@ -4060,6 +4066,7 @@ impl State {
     }
 
     fn table_entry(&self, list: &HostList, u: &UsedResource, compute: bool) {
+        // xmem: no GPU read of the title's descriptor table here (RAZDA keeps host heaps), no want needed
         let Some(Root::Table(table)) = self.roots_ref(compute).get(usize::from(u.slot)) else {
             return;
         };

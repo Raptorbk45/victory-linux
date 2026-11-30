@@ -12,10 +12,10 @@
 //! `XMemVirtualQuery` reports a bound page the title has not touched as
 //! committed memory.
 //!
-//! TODO(xmem): `lazy::want` hooks per GPU use site (xmem host.rs:5331/5352/
-//! 5369, shadow.rs:1597/1600, draw.rs:2101/2412, memory.rs:489/513): not
-//! needed while the bind already shows the pages to the card; needed to hide
-//! them until the GPU reads them (swap `bind_seen` for `bind`). `texture.rs`
+//! Want hooks ported (shadow::card_reads, host defer_*, draw root words);
+//! `VICTORY_UM_HIDE=1` binds without showing the card the pages.
+//!
+//! TODO(xmem): `memory.rs` `lazy::want` hooks (step 2); `texture.rs`
 //! `lazy::linear`/`there`/`run` (xmem texture.rs:1314/1664/1682);
 //! `records.rs`; and VRAM `COMBINED`.
 
@@ -329,7 +329,9 @@ fn run(physical: &mut Physical, ops: &[Op], mode: Mode) -> bool {
         return false;
     };
     let offset = (first.index * PAGE) as u64;
-    let bound = if victory_gpu::um::lazy::lazy_binds() {
+    let bound = if victory_gpu::um::lazy::hidden_binds() {
+        victory_gpu::um::lazy::bind(id, offset, len, base)
+    } else if victory_gpu::um::lazy::lazy_binds() {
         victory_gpu::um::lazy::bind_seen(id, offset, len, base)
     } else {
         victory_gpu::um::lazy::bind_now(id, offset, len, base)

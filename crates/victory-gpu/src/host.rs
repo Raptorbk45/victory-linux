@@ -8865,6 +8865,9 @@ impl HostList {
         let mut deferred = self.deferred();
         let key = (std::sync::Arc::as_ptr(shadow) as usize, address, len);
         if deferred.refreshed.insert(key) {
+            if shadow.in_place() {
+                crate::um::lazy::want(address, len);
+            }
             deferred
                 .copies
                 .push(Step::Refresh(shadow.clone(), address, len));
@@ -8882,6 +8885,9 @@ impl HostList {
         address: usize,
         len: usize,
     ) {
+        if shadow.in_place() {
+            crate::um::lazy::want(address, len);
+        }
         // Into write-combined title memory: the card keeps it, nothing is
         // declared (`VICTORY_WC_NO_BACK`).
         if crate::wc::skip_back(address, len, shadow.carded(), shadow.watched_known()) {
