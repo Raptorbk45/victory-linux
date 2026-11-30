@@ -759,6 +759,13 @@ fn mapped(from: usize, to: usize, cache: &mut MappedCache) -> bool {
             cur = hi;
             continue;
         }
+        // Pages of the unified memory the lazy table has bound are readable
+        // (Pending ones are placeholders to `VirtualQuery`, made real on first touch).
+        let bound = crate::um::lazy::bound_run(cur, to - cur);
+        if bound != 0 {
+            cur += bound;
+            continue;
+        }
         crate::phase2_prof::inc(crate::phase2_prof::c::CS_MAPPED_MISSES);
         crate::phase2_prof::inc(crate::phase2_prof::c::CS_VQ_CALLS);
         crate::phase2_prof::inc(crate::phase2_prof::c::OS_VIRTUAL_QUERY);
