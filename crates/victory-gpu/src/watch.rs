@@ -2190,28 +2190,41 @@ fn open_faulted(at: usize) -> (usize, std::time::Duration) {
 
 /// [`open_faulted`] itself.
 fn open_faulted_now(at: usize) -> (usize, std::time::Duration) {
+    let (opened, waited, _) = open_touched_now(at, false);
+    (opened, waited)
+}
+
+/// [`open_faulted_now`]; with `make`, a page of the unified memory that is still
+/// pending (`um::lazy`) is made real first, under the block's claim (xmem watch.rs `open_touched`).
+/// Returns (blocks opened, wait, whether the page is real now).
+fn open_touched_now(at: usize, make: bool) -> (usize, std::time::Duration, bool) {
     let block = at / BLOCK;
     let began = std::time::Instant::now();
     if !port_guard() {
         let g = guards();
         let waited = began.elapsed();
+        let made = make && crate::um::lazy::materialize(at);
         let opened = open(&g, at, at + 1);
         if opened != 0 {
             g.opened(block);
         }
-        return (opened, waited);
+        return (opened, waited, made);
     }
     let g = guards_shared();
     let waited = began.elapsed();
     port6_count(P6_FAULT_WAIT_NS, waited.as_nanos() as u64);
     let mut views: Option<Vec<usize>> = None;
+    let mut made = false;
     loop {
         let _claims = match &views {
             None => Claims::wait_one(block),
             Some(v) => Claims::wait_for(v),
         };
+        if make && !made {
+            made = crate::um::lazy::materialize(at);
+        }
         if !g.protected.contains(block) {
-            return (0, waited);
+            return (0, waited, made);
         }
         let given = if g.aliased.contains(block) {
             // (The views as the table has them now, as `open` looks them up;
@@ -2239,7 +2252,57 @@ fn open_faulted_now(at: usize) -> (usize, std::time::Duration) {
             g.opened(block);
             port6_count(P6_FAULTS, 1);
         }
-        return (opened, waited);
+        return (opened, waited, made);
+    }
+}
+
+/// A title access to `at` faulted on a page of the unified memory that is still pending
+/// (`um::lazy`): it is made real now (and the guarded block opened, as by a write), and so
+/// are the pending pages that follow it in the same mapping, up to 16 blocks.
+fn touched(at: usize, rip: usize) -> bool {
+    let touch = |at: usize| {
+        let (opened, _, made) = open_touched_now(at, true);
+        if opened != 0 {
+            crate::port_descriptors::faulted(at, rip);
+        }
+        made
+    };
+    if !touch(at) {
+        return false;
+    }
+    crate::um::lazy::touched(rip);
+    let page = at / BLOCK * BLOCK;
+    let run = crate::um::lazy::contiguous(page, 16 * BLOCK);
+    let mut ahead = 0;
+    for next in (page + BLOCK..page + run).step_by(BLOCK) {
+        if crate::um::lazy::pending(next) && touch(next) {
+            ahead += 1;
+        }
+    }
+    crate::um::lazy::touched_ahead(ahead);
+    true
+}
+
+/// Bytes were put in title memory `[at, at + len)` through the window of its pool
+/// (`safecopy::copy` through a lazy page), where no fault tells the guards: the guarded
+/// blocks under them are opened and told as written.
+#[allow(dead_code)]
+pub(crate) fn written_through(at: usize, len: usize) {
+    if len == 0 {
+        return;
+    }
+    let (first, last) = (at / BLOCK, (at + len - 1) / BLOCK + 1);
+    if !PROTECTED.any(first, last) {
+        return;
+    }
+    for block in first..last {
+        if !PROTECTED.any(block, block + 1) {
+            continue;
+        }
+        let (opened, _) = open_faulted(block * BLOCK);
+        if opened != 0 {
+            crate::port_descriptors::faulted((block * BLOCK).max(at), 0);
+        }
     }
 }
 
@@ -3302,6 +3365,10 @@ fn protect_alias(g: &Guards, block: usize, claims: Option<&mut Claims>) -> bool 
     }
     // Ahead of the protection.
     PROTECTED.set(block);
+    if crate::um::lazy::pending(block * BLOCK) {
+        g.protected.insert(block);
+        return true;
+    }
     let mut old = 0;
     #[cfg(feature = "diagnostics")]
     let started = std::time::Instant::now();
@@ -3327,8 +3394,31 @@ fn protect_alias(g: &Guards, block: usize, claims: Option<&mut Claims>) -> bool 
     false
 }
 
-/// [`protect`] for one range, without the other views of its pages.
+/// [`protect`] for one range, without the other views of its pages. Blocks of the
+/// unified memory that are still pending are noted guarded and clean without a
+/// protection (nothing can have been written there yet; the touch that makes them
+/// real opens them, [`touched`]); the rest as before.
 fn protect_here(g: &Guards, from: usize, to: usize) {
+    let mut mapped = None;
+    for block in from..to {
+        if crate::um::lazy::pending(block * BLOCK) {
+            if let Some(first) = mapped.take() {
+                protect_mapped(g, first, block);
+            }
+            PROTECTED.set(block);
+            g.protected.insert(block);
+            g.clean.insert(block);
+        } else {
+            mapped.get_or_insert(block);
+        }
+    }
+    if let Some(first) = mapped {
+        protect_mapped(g, first, to);
+    }
+}
+
+/// [`protect`] for one range, without the other views of its pages.
+fn protect_mapped(g: &Guards, from: usize, to: usize) {
     use windows_sys::Win32::System::Memory::{PAGE_READONLY, PAGE_READWRITE, VirtualProtect};
     let set = |from: usize, to: usize| {
         let mut old = 0;
@@ -3528,6 +3618,10 @@ fn unguard(g: &Guards, blocks: &[usize]) {
     }
     for &block in blocks {
         let mut old = 0;
+        if crate::um::lazy::pending(block * BLOCK) {
+            PROTECTED.clear(block);
+            continue;
+        }
         // SAFETY: a block we made read-only.
         unsafe {
             if VirtualProtect((block * BLOCK) as *const _, BLOCK, PAGE_READWRITE, &mut old) != 0
@@ -3567,6 +3661,24 @@ pub fn writing(at: usize, len: usize) {
     crate::descriptor::host::remapped(at, len);
 }
 
+/// Before the kernel READS title memory `[at, at + len)` (a file write): pending pages
+/// of the unified memory in it are made real (the kernel does not fault into our handler),
+/// and the guarded blocks of it opened as by [`writing`].
+pub fn reading(at: usize, len: usize) {
+    let mut pending = false;
+    crate::um::lazy::each_pending(at, len, |_| pending = true);
+    if !pending {
+        return;
+    }
+    let g = guards_timed();
+    let mut made = 0;
+    crate::um::lazy::each_pending(at, len, |page| {
+        made += u64::from(crate::um::lazy::materialize(page))
+    });
+    crate::um::lazy::for_kernel(made);
+    open(&g, at, at.saturating_add(len));
+}
+
 /// The kernel writes title memory `[at, at + len)` until what this returns
 /// is dropped ([`kernel_writing`]).
 pub struct KernelWrite(usize, usize);
@@ -3581,6 +3693,11 @@ pub fn kernel_writing(at: usize, len: usize) -> KernelWrite {
     let (first, last) = (at / BLOCK, at.saturating_add(len).div_ceil(BLOCK));
     {
         let mut g = guards_timed();
+        let mut made = 0;
+        crate::um::lazy::each_pending(at, len, |page| {
+            made += u64::from(crate::um::lazy::materialize(page))
+        });
+        crate::um::lazy::for_kernel(made);
         open(&g, at, at.saturating_add(len));
         crate::census::disarm(at, len);
         if len != 0 {
@@ -3879,8 +3996,11 @@ static MET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// ("reserved, never committed", or read-only for the moment between our
 /// forgetting a guarded block and its unmapping). It waits here instead.
 /// Memory that is not there with no change under way is not waited for.
-fn came_back(at: usize, write: bool) -> bool {
+fn came_back(at: usize, write: bool, rip: usize) -> bool {
     let there = || {
+        if crate::um::lazy::pending(at) && touched(at, rip) {
+            return true;
+        }
         if !write {
             return readable_view(at);
         }
@@ -4149,6 +4269,13 @@ pub(crate) fn install() {
         let r = unsafe { &*(*info).ExceptionRecord };
         const READ: usize = 0;
         const WRITE: usize = 1;
+        if r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION as NTSTATUS
+            && r.NumberParameters >= 2
+            && crate::um::lazy::pending(r.ExceptionInformation[1])
+            && touched(r.ExceptionInformation[1], r.ExceptionAddress as usize)
+        {
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
         // A fault of our own copies (`crate::safecopy`): whatever it is, if
         // it is not a block we guard, the copy fails and goes on from there.
         let ours = crate::safecopy::failing_exit(r.ExceptionAddress as usize);
@@ -4175,7 +4302,7 @@ pub(crate) fn install() {
                 None if r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION as NTSTATUS
                     && r.NumberParameters >= 2
                     && r.ExceptionInformation[0] == READ
-                    && came_back(r.ExceptionInformation[1], false) =>
+                    && came_back(r.ExceptionInformation[1], false, r.ExceptionAddress as usize) =>
                 {
                     EXCEPTION_CONTINUE_EXECUTION
                 }
@@ -4227,7 +4354,7 @@ pub(crate) fn install() {
         }
         match ours {
             Some(exit) => fail(exit),
-            None if came_back(at, true) => EXCEPTION_CONTINUE_EXECUTION,
+            None if came_back(at, true, r.ExceptionAddress as usize) => EXCEPTION_CONTINUE_EXECUTION,
             None => EXCEPTION_CONTINUE_SEARCH,
         }
     }
