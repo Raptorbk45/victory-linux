@@ -536,6 +536,26 @@ pub fn bind(id: u32, offset: u64, len: usize, at: usize) -> Option<bool> {
     Some(ok)
 }
 
+/// [`bind`] for a caller that has no way yet to materialize a pending page
+/// on its first touch (no fault hook): the pages are wanted by the card
+/// first, bound, and made real at their addresses at once.
+/// `Some(true)` if all of them are; `None` as for [`bind`].
+pub fn bind_now(id: u32, offset: u64, len: usize, at: usize) -> Option<bool> {
+    if get().is_none() {
+        return None;
+    }
+    want(at, len);
+    let bound = bind(id, offset, len, at)?;
+    if !bound {
+        return Some(false);
+    }
+    let mut ok = true;
+    for page in at >> 16..(at + len) >> 16 {
+        ok &= materialize(page << 16);
+    }
+    Some(ok)
+}
+
 pub fn unbind(at: usize, len: usize) -> Option<bool> {
     if get().is_none() || !aligned(at, len) {
         return None;
