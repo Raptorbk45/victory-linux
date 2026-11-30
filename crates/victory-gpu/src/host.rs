@@ -10630,6 +10630,16 @@ fn read_sparse(src: *const u8, dst: *mut u8, len: usize) {
         let at = src.wrapping_add(offset);
         let to = dst.wrapping_add(offset);
         let remaining = len - offset;
+        // Pages of the unified memory the lazy table has bound hold data even while
+        // `VirtualQuery` sees a placeholder there (pending): read through their pool.
+        let bound = crate::um::lazy::bound_run(at as usize, remaining);
+        if bound != 0 {
+            if !read(at, to, bound) {
+                read_pieces(at, to, bound);
+            }
+            offset += bound;
+            continue;
+        }
         // SAFETY: the query inspects an address and fills a local structure.
         let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
         let size = unsafe { VirtualQuery(at.cast(), &mut info, size_of_val(&info)) };
