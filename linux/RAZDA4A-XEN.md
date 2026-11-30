@@ -321,3 +321,43 @@ de threads, rabbit hole).
 - `runs/claude-copies-top1.patch` — el patch de prioridad (aplicado en `7083f3f`).
 - `runs/claude-copies-bench.c` — el microbenchmark del copy.
 - `run-razda-nice.sh` — runner con `nice -n -10`.
+
+## ZERO-COPY (unified memory) portado desde VIctory-xmem — el win grande
+
+### El resultado
+Portamos el sustrato "unified memory" (`um`) de **VIctory-xmem** (lobomfz) a nuestro
+RAZDA4A `best-cpu`, con el RADV parcheado (Mesa 26.3.1 + `MEMORY_ALIAS_INFO_RADV`). El driver
+mapea la memoria del título directo en la GPU (CPU VA == GPU VA), eliminando el `copies`.
+
+| | antes | **port um** | VIctory-xmem (su build) |
+|---|---|---|---|
+| fps | ~15 | **~19.9** | ~33 (5950X + 9070 XT) |
+| copy_mb | ~50 MB | **~8.5 MB** | 0.13 MB |
+| preparing | ~50 ms | **~16 ms** | ~4 ms |
+| advisor | CPU IS THE LIMIT | **GPU IS MAXED** | — |
+
+**El cuello se movió del CPU al GPU** — el advisor (que portamos antes) lo confirma:
+`GPU IS MAXED`. El zero-copy le sacó el memcpy al CPU y se lo pasó a la GPU (que estaba ociosa).
+
+### Cómo funciona (el mecanismo)
+No es `inplace.rs`. Es un sustrato `um` (~2400 líneas) que crea un `VkDevice` propio vía
+`vulkan-1.dll`, reserva `VkDeviceMemory` con `VK_KHR_external_memory_win32` + una extensión
+vendor de RADV (`MEMORY_ALIAS_INFO_RADV`, sType `1_000_999_001`) que alias-mapea la memoria
+(CPU VA == GPU VA, espacio 4 MiB..128 GiB). Requiere **resizable BAR** (tenemos 16 GB).
+
+### El port (16 commits, rama `best-cpu`, gated por `VICTORY_UM=1`)
+1. Sustrato `um` (`b2eacde`).
+2. HLE: memoria privada commiteada + páginas físicas → pools `um` (`7020083`, `791671f`).
+3. `shadow` sobre el mirror unificado (`cf28f03`).
+4. **lazy real**: materialización on-demand (watch.rs, safecopy, dstorage, query, bind_lazy).
+5. lazy::want sitios GPU + memory::whole + texture lazy + CPU reads WC + VirtualQuery consumers.
+
+### Lo que queda (10 TODO, opcionales)
+Stubs de módulos que **no existen en razda** (port_heap, texture::ledger, texture::action_memory,
+records::mirrored, version_counts) + las lecturas CPU de card completas (`touches_card`). No
+bloquean: el `copy_mb` ya bajó 6×, y el cuello ya es la GPU.
+
+### Cómo correrlo
+`VICTORY_UM=1` + el driver parcheado de `.scratch/victory-xmem/deps/mesa-inst` (VK_DRIVER_FILES)
++ el `d3d12core.dll` parcheado + `RADV_PERFTEST=nosam`. El source parcheado de RADV/vkd3d está
+en `.scratch/victory-xmem/` (build de su `setup.sh`).
