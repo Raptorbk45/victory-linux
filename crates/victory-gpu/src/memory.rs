@@ -76,11 +76,63 @@ use crate::descriptor::host::HostHeap;
 use crate::host::{HostList, host};
 use crate::shadow::Shadow;
 
-// TODO(xmem): port memory::WHOLE/LET_GO (xmem cd811c1)
-pub(crate) fn whole(_at: usize, _len: usize) {}
+pub(crate) fn in_place() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BVH_IN_PLACE").is_some_and(|v| v == "1"))
+}
 
-// TODO(xmem): port memory::WHOLE/LET_GO (xmem cd811c1)
-pub(crate) fn let_go(_at: usize, _len: usize) {}
+static LET_GO: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+static LET_GO_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PLACED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn let_go(at: usize, len: usize) {
+    if len == 0 || !PLACED.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
+    WHOLE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|&(start, _)| start != at as u64);
+    LET_GO
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((at as u64, len as u64));
+    LET_GO_PENDING.store(true, std::sync::atomic::Ordering::Release);
+}
+
+/// Title memory the title committed whole and the driver shows at once
+/// (`um::alias`): in place it is reached by address from the first shader on.
+/// A page first reached through its fault is a lost access, and what the
+/// structure builder stores in one stays lost: its structure keeps the nodes
+/// of whatever was there before, and the programs that walk it go round in
+/// them up to their iteration limit.
+static WHOLE: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+static WHOLE_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn whole(at: usize, len: usize) {
+    if len == 0 || !in_place() {
+        return;
+    }
+    WHOLE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((at as u64, len as u64));
+    WHOLE_PENDING.store(true, std::sync::atomic::Ordering::Release);
+}
+
+/// The byte of `page` in its stretch's view.
+fn within(page: u64) -> u64 {
+    let at = page * PAGE;
+    if at < STRETCH {
+        at - crate::um::CELL as u64
+    } else {
+        at % STRETCH
+    }
+}
+
+fn stretched(n: usize) -> bool {
+    n <= STRETCH_TOP && n + STRETCHES > STRETCH_TOP
+}
 
 /// Copies that can be numbered (the run of heap slots is one longer).
 const COPIES: u32 = (1 << 12) - 1;
@@ -114,6 +166,12 @@ const FAULTS: usize = 128;
 const FAULTS_ALL: usize = 2048;
 /// Frames over which every page is looked at once.
 const SWEEP: usize = 128;
+
+const STRETCH: u64 = 128 << 20;
+const STRETCHES: usize = 1 << 10;
+// xmem (opt, no necesario para zero-copy): card_pages (xmem memory/card.rs) not ported; STRETCH_TOP uses card::LIMIT=0
+const STRETCH_TOP: usize = COPIES as usize - 1;
+const CELL: u64 = crate::um::CELL as u64 / PAGE;
 
 /// What a draw or dispatch does with title memory by address.
 #[derive(Clone, Copy, PartialEq)]
@@ -159,6 +217,9 @@ struct Memory {
     numbers: HashMap<usize, usize>,
     /// Arenas: place in `copies`, address.
     arenas: Vec<(usize, usize)>,
+    stretches: Vec<(usize, ID3D12Resource, u64)>,
+    stretch_made: Vec<bool>,
+    placed: u64,
     /// By title page.
     pages: HashMap<u64, Held>,
     /// Their numbers in the order they came, and where the sweep is.
@@ -177,9 +238,9 @@ struct Memory {
     open: std::collections::HashSet<usize>,
     /// Pages taken from faults.
     faulted: usize,
-    /// Per host view heap (by address): the first slot of its run, and how
-    /// many copies have their view there.
-    heaps: HashMap<usize, (u32, u32)>,
+    /// Per host view heap (by address): the first slot of its run, how many
+    /// copies have their view there, and how many stretches.
+    heaps: HashMap<usize, (u32, u32, usize)>,
     /// The frame the faults were last read in.
     frame: u64,
     /// Pages asked for this frame that are not the title's memory.
@@ -265,6 +326,9 @@ impl Memory {
             copies: Vec::new(),
             numbers: HashMap::new(),
             arenas: Vec::new(),
+            stretches: Vec::new(),
+            stretch_made: vec![false; STRETCHES],
+            placed: 0,
             pages: HashMap::new(),
             order: Vec::new(),
             sweep: 0,
@@ -327,7 +391,12 @@ impl Memory {
         if let Some(&n) = self.numbers.get(&key) {
             return Some(n);
         }
-        if self.copies.len() >= COPIES as usize {
+        let most = if in_place() {
+            STRETCH_TOP + 1 - STRETCHES
+        } else {
+            COPIES as usize
+        };
+        if self.copies.len() >= most {
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| tracing::warn!(COPIES, "title memory by address: no number left for another copy; its pages read zeros"));
             return None;
@@ -343,10 +412,105 @@ impl Memory {
         Some(n)
     }
 
+    fn stretch(&mut self, k: usize) -> Option<usize> {
+        if k >= STRETCHES {
+            return None;
+        }
+        let n = STRETCH_TOP - k;
+        if self.stretch_made[k] {
+            return Some(n);
+        }
+        // (The first stretch starts where unified memory does.)
+        let start = (k as u64 * STRETCH).max(crate::um::CELL as u64);
+        let (buffer, offset) = crate::um::mirror_over(start, STRETCH)?;
+        self.stretches.push((n, buffer, offset));
+        self.stretch_made[k] = true;
+        Some(n)
+    }
+
+    fn direct(&self, page: u64) -> bool {
+        let at = page * PAGE;
+        static LOW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        (page >= 0x1_0000
+            || *LOW.get_or_init(|| std::env::var_os("VICTORY_LOW_MEMORY").is_none_or(|v| v != "0")))
+            && page < u64::from(MEMORY_PAGES) - 1
+            && crate::um::covers(at, PAGE)
+            && crate::um::placeable(at, PAGE)
+            && crate::shadow::in_buffer(at, PAGE).is_none()
+            && !crate::shadow::small_buffer_in(at, PAGE, BACK)
+    }
+
+    fn put_in_place(&mut self, page: u64) -> bool {
+        if let Some(n) = self.copy_of(page) {
+            return stretched(n);
+        }
+        if !self.direct(page) {
+            return false;
+        }
+        let Some(n) = self.stretch((page * PAGE / STRETCH) as usize) else {
+            return false;
+        };
+        let first = page / CELL * CELL;
+        for other in first..first + CELL {
+            let empty = unsafe { self.entry(other).read() } == 0;
+            if empty && (other == page || self.direct(other)) {
+                fill(self.entry(other), n, within(other));
+                crate::um::lazy::want((other * PAGE) as usize, PAGE as usize);
+                self.placed += 1;
+            }
+        }
+        PLACED.store(true, std::sync::atomic::Ordering::Release);
+        true
+    }
+
+    /// [`Memory::put_in_place`] of every page of `[at, at + len)`; false if
+    /// a stretch of it has no mirror yet.
+    fn put_whole(&mut self, at: u64, len: u64) -> bool {
+        let end = (at + len).div_ceil(PAGE).min(u64::from(MEMORY_PAGES) - 1);
+        let mut placed = 0;
+        for page in at / PAGE..end {
+            if unsafe { self.entry(page).read() } != 0 || !self.direct(page) {
+                continue;
+            }
+            let Some(n) = self.stretch((page * PAGE / STRETCH) as usize) else {
+                return false;
+            };
+            fill(self.entry(page), n, within(page));
+            placed += 1;
+        }
+        if placed != 0 {
+            crate::um::lazy::want(at as usize, len as usize);
+            self.placed += placed;
+            PLACED.store(true, std::sync::atomic::Ordering::Release);
+            tracing::info!(
+                start = format_args!("{at:#x}"),
+                mb = len >> 20,
+                pages = placed,
+                "title memory by address: memory the title committed whole is in place from the start"
+            );
+        }
+        true
+    }
+
+    fn let_go(&mut self, ranges: Vec<(u64, u64)>) {
+        for (at, len) in ranges {
+            let end = (at + len).div_ceil(PAGE).min(u64::from(MEMORY_PAGES) - 1);
+            for page in at / PAGE..end {
+                if self.copy_of(page).is_some_and(stretched) {
+                    unsafe { self.entry(page).write_volatile(0) };
+                    self.placed -= 1;
+                }
+            }
+        }
+    }
+
     /// Gives `page` a place, if it has none and the memory is the title's;
     /// whether it has one then.
     fn map(&mut self, page: u64) -> bool {
         if self.copy_of(page).is_some() {
+            return true;
+        }
+        if in_place() && self.put_in_place(page) {
             return true;
         }
         if !self.possible(page) {
@@ -639,6 +803,11 @@ impl Memory {
     /// submission: only one there is already (the list brings up the arenas
     /// it knew when it was recorded).
     fn place(&mut self, page: u64) -> bool {
+        if in_place() && self.put_in_place(page) {
+            let first = page / CELL * CELL;
+            crate::watch::wrote(self.entry(first) as usize, CELL as usize * 8);
+            return true;
+        }
         if page < 0x1_0000
             || page >= u64::from(MEMORY_PAGES) - 1
             || !crate::texture::committed((page * PAGE) as *const u8, PAGE as usize)
@@ -701,7 +870,13 @@ impl Memory {
         pages.sort_unstable();
         let mut made = 0;
         for &page in &pages {
-            if made < FAULTS && self.faulted < FAULTS_ALL && self.copy_of(page).is_none() && self.map(page) {
+            if self.copy_of(page).is_some() {
+                continue;
+            }
+            if in_place() && self.put_in_place(page) {
+                continue;
+            }
+            if made < FAULTS && self.faulted < FAULTS_ALL && self.map(page) {
                 made += 1;
                 self.faulted += 1;
                 self.bring(page, page + 1);
@@ -814,6 +989,13 @@ impl Memory {
             s.came[3],
             self.faulted
         );
+        if in_place() {
+            tracing::info!(
+                "title memory by address: {} pages in place in {} stretches of title memory itself",
+                self.placed,
+                self.stretches.len()
+            );
+        }
         self.stats.from = Some((now, self.frame));
     }
 }
@@ -933,6 +1115,24 @@ pub(crate) fn ready(
         *guard = Memory::new();
     }
     let m = guard.as_mut()?;
+    if LET_GO_PENDING.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        let ranges = std::mem::take(&mut *LET_GO.lock().unwrap_or_else(|e| e.into_inner()));
+        m.let_go(ranges);
+    }
+    if WHOLE_PENDING.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        let ranges = std::mem::take(&mut *WHOLE.lock().unwrap_or_else(|e| e.into_inner()));
+        let later: Vec<(u64, u64)> = ranges
+            .into_iter()
+            .filter(|&(at, len)| !m.put_whole(at, len))
+            .collect();
+        if !later.is_empty() {
+            WHOLE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend(later);
+            WHOLE_PENDING.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
     let frame = crate::frame::current();
     if m.frame != frame {
         m.frame = frame;
@@ -987,8 +1187,12 @@ pub(crate) fn ready(
         if builds
             && list.first_use(usize::MAX - (3 << 33) - (at >> 8) as usize)
             && crate::shadow::in_buffer(at, 1).is_none()
-            && m.possible(at / PAGE)
+            && (in_place() && m.put_in_place(at / PAGE) || m.possible(at / PAGE))
         {
+            let next = (at / STRETCH + 1) * STRETCH;
+            if in_place() && next < at + PACKED && crate::um::covers(next, PAGE) {
+                m.stretch((next / STRETCH) as usize);
+            }
             // What it needs, as far as it is known now; the rest when the
             // list is submitted ([`Memory::land`]).
             if let Some((len, _)) = m.packed_at(at) {
@@ -1051,7 +1255,7 @@ pub(crate) fn ready(
         *sum += n;
     }
     let key = std::ptr::from_ref(heap) as usize;
-    let (base, made) = match m.heaps.get(&key) {
+    let (base, made, stretch_made) = match m.heaps.get(&key) {
         Some(&run) => run,
         None => {
             // Held for the heap's life: not given back with a list's slots.
@@ -1060,14 +1264,17 @@ pub(crate) fn ready(
             for n in 0..=COPIES {
                 heap.null_raw_uav_at(base + n);
             }
-            (base, 0)
+            (base, 0, 0)
         }
     };
     for (n, shadow) in m.copies.iter().enumerate().skip(made as usize) {
         let (_, len) = shadow.span();
         heap.raw_uav_at(base + 1 + n as u32, &shadow.buffer, 0, len);
     }
-    m.heaps.insert(key, (base, m.copies.len() as u32));
+    for (n, buffer, offset) in m.stretches.iter().skip(stretch_made) {
+        heap.raw_uav_at(base + 1 + *n as u32, buffer, *offset, STRETCH);
+    }
+    m.heaps.insert(key, (base, m.copies.len() as u32, m.stretches.len()));
     // Every copy by every list that has come to by-address memory, whoever
     // numbered it: an arena another list made while this one was being
     // recorded was brought up to date by that list's submission alone, which
