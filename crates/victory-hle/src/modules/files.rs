@@ -630,6 +630,31 @@ pub extern "C" fn fread(buffer: *mut u8, size: usize, count: usize, stream: File
     )
 }
 
+pub extern "system" fn WriteFile(
+    file: *mut c_void,
+    buffer: *const u8,
+    len: u32,
+    written: *mut u32,
+    overlapped: *mut c_void,
+) -> i32 {
+    victory_gpu::kernel_will_read(buffer as usize, len as usize);
+    host!("kernel32.dll", "WriteFile": extern "system" fn(*mut c_void, *const u8, u32, *mut u32, *mut c_void) -> i32)(
+        file, buffer, len, written, overlapped,
+    )
+}
+
+pub extern "C" fn fwrite(
+    buffer: *const u8,
+    size: usize,
+    count: usize,
+    stream: File,
+) -> usize {
+    victory_gpu::kernel_will_read(buffer as usize, size.saturating_mul(count));
+    host!("ucrtbase.dll", "fwrite": extern "C" fn(*const u8, usize, usize, File) -> usize)(
+        buffer, size, count, stream,
+    )
+}
+
 pub extern "C" fn fopen(path: *const c_char, mode: *const c_char) -> File {
     match narrow(path) {
         Some(p) => host!("ucrtbase.dll", "_wfopen": extern "C" fn(*const u16, *const u16) -> File)(
@@ -761,6 +786,51 @@ extern "C" fn fiopen(path: *const c_char, mode: i32, protection: i32) -> File {
 }
 
 pub(crate) fn module() -> HleModule {
+    let mut exports = vec![
+        hle_export!(ReadFile),
+        hle_export!(fread),
+        hle_export!(CreateFileW),
+        hle_export!(CreateFileA),
+        hle_export!(CreateFile2),
+        hle_export!(DeleteFileA),
+        hle_export!(DeleteFileW),
+        hle_export!(RemoveDirectoryW),
+        hle_export!(SetFileAttributesW),
+        hle_export!(GetFileAttributesA),
+        hle_export!(CreateDirectoryW),
+        hle_export!(GetFileAttributesW),
+        hle_export!(GetFileAttributesExW),
+        hle_export!(GetDiskFreeSpaceExW),
+        hle_export!(GetDiskFreeSpaceW),
+        hle_export!(FindFirstFileW),
+        hle_export!(FindFirstFileExW),
+        hle_export!(MoveFileExW),
+        hle_export!(SetCurrentDirectoryA),
+        hle_export!(_wfopen),
+        hle_export!(_wfopen_s),
+        hle_export!(_wfsopen),
+        hle_export!(fopen),
+        hle_export!(fopen_s),
+        hle_export!(_open),
+        hle_export!(_wopen),
+        hle_export!(_wstat64),
+        hle_export!(_stat64i32),
+        hle_export!(remove),
+        hle_export!(_wchmod),
+        hle_export!(_wutime64),
+        HleExport {
+            name: FIOPEN,
+            address: fiopen as *const () as usize,
+        },
+        HleExport {
+            name: FIOPEN_WIDE,
+            address: fiopen_wide as *const () as usize,
+        },
+    ];
+    if victory_gpu::um::active() {
+        exports.push(hle_export!(WriteFile));
+        exports.push(hle_export!(fwrite));
+    }
     HleModule {
         name: "files",
         dlls: &[
@@ -774,47 +844,7 @@ pub(crate) fn module() -> HleModule {
             "api-ms-win-crt-time-*",
             "msvcp140.dll",
         ],
-        exports: vec![
-            hle_export!(ReadFile),
-            hle_export!(fread),
-            hle_export!(CreateFileW),
-            hle_export!(CreateFileA),
-            hle_export!(CreateFile2),
-            hle_export!(DeleteFileA),
-            hle_export!(DeleteFileW),
-            hle_export!(RemoveDirectoryW),
-            hle_export!(SetFileAttributesW),
-            hle_export!(GetFileAttributesA),
-            hle_export!(CreateDirectoryW),
-            hle_export!(GetFileAttributesW),
-            hle_export!(GetFileAttributesExW),
-            hle_export!(GetDiskFreeSpaceExW),
-            hle_export!(GetDiskFreeSpaceW),
-            hle_export!(FindFirstFileW),
-            hle_export!(FindFirstFileExW),
-            hle_export!(MoveFileExW),
-            hle_export!(SetCurrentDirectoryA),
-            hle_export!(_wfopen),
-            hle_export!(_wfopen_s),
-            hle_export!(_wfsopen),
-            hle_export!(fopen),
-            hle_export!(fopen_s),
-            hle_export!(_open),
-            hle_export!(_wopen),
-            hle_export!(_wstat64),
-            hle_export!(_stat64i32),
-            hle_export!(remove),
-            hle_export!(_wchmod),
-            hle_export!(_wutime64),
-            HleExport {
-                name: FIOPEN,
-                address: fiopen as *const () as usize,
-            },
-            HleExport {
-                name: FIOPEN_WIDE,
-                address: fiopen_wide as *const () as usize,
-            },
-        ],
+        exports,
     }
 }
 
