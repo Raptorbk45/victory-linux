@@ -155,8 +155,10 @@ pub extern "system" fn XMemVirtualAlloc(
         && protect == PAGE_READWRITE
         && size >= PAGE
         && size.is_multiple_of(4096);
-    // TODO(xmem): lazy::reserved for placeholders (physical-page views)
-    let spanned = backed;
+    // A reservation of 64 KiB pages (a placeholder, which physical pages
+    // are mapped into later) is a stretch of unified memory too.
+    let reserved = um && kind & MEM_RESERVE_PLACEHOLDER != 0;
+    let spanned = base.is_null() && (backed || reserved);
     let asked_size = size;
     let size = if spanned {
         size.next_multiple_of(victory_gpu::um::CELL)
@@ -225,6 +227,9 @@ pub extern "system" fn XMemVirtualAlloc(
     }
     if !at.is_null() && spanned {
         victory_gpu::um::span(at as usize, size);
+        if reserved {
+            victory_gpu::um::lazy::reserved(at as usize, size);
+        }
     }
     if !at.is_null() && !base.is_null() && kind & MEM_COMMIT != 0 {
         victory_gpu::um::lazy::eager(at as usize, size, true);
@@ -332,7 +337,7 @@ pub extern "system" fn XMemVirtualQuery(
             return 0;
         }
         let info = &mut *out;
-        // TODO(xmem): lazy Pending query (xmem.rs:325)
+        // TODO(xmem): lazy Pending query (xmem.rs:325): not needed while physical pages are made real at bind (unified.rs); needed once they are left pending.
         info.flags = if info.host.State == MEM_COMMIT {
             GRAPHICS
         } else {
