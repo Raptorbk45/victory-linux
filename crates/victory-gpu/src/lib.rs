@@ -120,6 +120,8 @@ mod upload;
 mod watch;
 #[cfg(windows)]
 mod texback;
+#[cfg(windows)]
+pub mod um;
 
 #[cfg(windows)]
 pub use host::on_failure;

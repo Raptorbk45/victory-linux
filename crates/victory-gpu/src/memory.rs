@@ -76,6 +76,12 @@ use crate::descriptor::host::HostHeap;
 use crate::host::{HostList, host};
 use crate::shadow::Shadow;
 
+// TODO(xmem): port memory::WHOLE/LET_GO (xmem cd811c1)
+pub(crate) fn whole(_at: usize, _len: usize) {}
+
+// TODO(xmem): port memory::WHOLE/LET_GO (xmem cd811c1)
+pub(crate) fn let_go(_at: usize, _len: usize) {}
+
 /// Copies that can be numbered (the run of heap slots is one longer).
 const COPIES: u32 = (1 << 12) - 1;
 /// A directory page.
