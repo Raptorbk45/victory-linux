@@ -396,9 +396,53 @@ pub(crate) fn on() -> bool {
 /// Of the two ranges, what is not title memory must be valid, and no Rust
 /// reference may cover the destination. [`on`] must have been asked.
 pub(crate) unsafe fn copy(dst: *mut u8, src: *const u8, len: usize) -> bool {
+    if crate::um::lazy::touches(src as usize, len) || crate::um::lazy::touches(dst as usize, len) {
+        return unsafe { through(dst, src, len) };
+    }
     // SAFETY: a fault on either side leaves through the failing exit
     // ([`failing_exit`]); the rest is the caller's.
     unsafe { victory_safe_copy(dst, src, len) != 0 }
+}
+
+/// A copy where a side lies in the unified memory's lazy table: by pieces; a mapped
+/// page is read or written through the window of its pool (no fault, no need to make it
+/// real at its address), a hole fails the copy, the rest is plain.
+unsafe fn through(dst: *mut u8, src: *const u8, len: usize) -> bool {
+    use crate::um::lazy::{Piece, read_through, refused, run, wrote_through};
+    let mut done = 0;
+    while done < len {
+        let (from, n) = run(src as usize + done, len - done);
+        let (to, m) = run(dst as usize + done, len - done);
+        let n = n.min(m);
+        let from = match from {
+            Piece::Plain => src as usize + done,
+            Piece::Through(window) => {
+                read_through(n);
+                window
+            }
+            Piece::Hole => {
+                refused();
+                return false;
+            }
+        };
+        let (to, told) = match to {
+            Piece::Plain => (dst as usize + done, false),
+            Piece::Through(window) => (window, true),
+            Piece::Hole => {
+                refused();
+                return false;
+            }
+        };
+        if unsafe { victory_safe_copy(to as *mut u8, from as *const u8, n) } == 0 {
+            return false;
+        }
+        if told {
+            wrote_through(n);
+            crate::watch::written_through(dst as usize + done, n);
+        }
+        done += n;
+    }
+    true
 }
 
 /// For the fault handler: where a fault at instruction `at` is to go on, if
