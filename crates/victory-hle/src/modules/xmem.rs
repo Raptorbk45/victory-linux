@@ -246,6 +246,8 @@ pub extern "system" fn XMemVirtualAlloc(
 static BACKED: Mutex<BTreeMap<usize, (usize, u32)>> = Mutex::new(BTreeMap::new());
 
 fn back(at: usize, size: usize, combined: bool) {
+    // TODO(xmem): CPU reads of card memory (xmem texture.rs:383,1316,1580 / host.rs:6784 touches_card) are not ported: keep write-combined title memory in RAM unless VICTORY_UM_VRAM=1.
+    let combined = combined && std::env::var_os("VICTORY_UM_VRAM").is_some_and(|v| v == "1");
     let Some((id, _)) = victory_gpu::um::pool(size as u64, combined) else {
         tracing::warn!(
             at = format_args!("{at:#x}"),
