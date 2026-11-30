@@ -512,6 +512,12 @@ pub extern "system" fn XMemIsToolsMemAvailable() -> BOOL {
 
 const PAGE: usize = 64 << 10;
 
+mod unified;
+
+/// The fake section handle of a physical-page allocation backed by a `um`
+/// pool (`UNIFIED_HANDLE | pool id`); never passed to the host.
+const UNIFIED_HANDLE: usize = 0x7556_0000_0000;
+
 struct Section {
     handle: HANDLE,
     pages: usize,
@@ -524,6 +530,10 @@ struct Section {
     /// and is removed on drop (and automatically on process exit via
     /// `FILE_FLAG_DELETE_ON_CLOSE`).
     backing: Option<(std::fs::File, PathBuf)>,
+    /// `Some((pool id, the driver's view of the whole pool))` for an
+    /// allocation backed by a `um` pool (`unified.rs`); then `handle` is
+    /// fake and `window`, `committed`, `backing` are unused.
+    unified: Option<(u32, usize)>,
 }
 
 impl Section {
@@ -538,6 +548,9 @@ impl Section {
     /// costs that once per page.
     /// `VICTORY_SECTION_WINDOW=0`: a view for each write, as before.
     fn window(&self, index: usize, n: usize) -> Option<usize> {
+        if let Some((_, base)) = self.unified {
+            return (base != 0 && index + n <= self.pages).then(|| base + index * PAGE);
+        }
         use std::sync::atomic::Ordering;
         use windows_sys::Win32::System::Memory::{FILE_MAP_WRITE, MapViewOfFile};
         static ON: LazyLock<bool> =
@@ -580,6 +593,9 @@ impl Section {
     /// Commits the pages from `index` on that a view at `base` shows, unless
     /// all of them are ([`lean`]): committed for one view is for all.
     fn commit_shown(&self, index: usize, base: usize, len: usize) -> bool {
+        if self.unified.is_some() {
+            return true;
+        }
         use std::sync::atomic::Ordering;
         let pages = index..(index + len / PAGE).min(self.pages);
         let bit = |p: usize| (&self.committed[p / 64], 1 << (p % 64));
@@ -613,6 +629,10 @@ impl Drop for Section {
     fn drop(&mut self) {
         use windows_sys::Win32::System::Memory::UnmapViewOfFile;
         TITLE_PHYSICAL_BYTES.fetch_sub(self.pages * PAGE, Ordering::Relaxed);
+        if let Some((id, _)) = self.unified {
+            victory_gpu::um::pool_gone(id);
+            return;
+        }
         if let Some(&base) = self.window.get()
             && base != 0
         {
@@ -771,7 +791,6 @@ fn page_table_mut() -> RwLockWriteGuard<'static, Pages> {
 }
 
 /// `count` is in and out (pages wanted, pages given); all or nothing here.
-// TODO(xmem): physical pages as um pools + lazy::bind (xmem.rs:628-700, bind.rs): the 174 MB constants buffer and view memory live here; needs GPU-side Shadow integration (stage 4)
 pub extern "system" fn XMemAllocatePhysicalPages(
     flags: u64,
     count: *mut usize,
@@ -785,6 +804,9 @@ pub extern "system" fn XMemAllocatePhysicalPages(
     let Some(size) = n.checked_mul(PAGE).filter(|&s| s > 0) else {
         return 0;
     };
+    if victory_gpu::um::active() {
+        return unified::allocate(flags, n, size, count, pages);
+    }
     let Some((handle, backing)) = create_physical_section(size) else {
         let error = std::io::Error::last_os_error();
         tracing::warn!(n, %error, "XMemAllocatePhysicalPages failed");
@@ -809,6 +831,7 @@ pub extern "system" fn XMemAllocatePhysicalPages(
         window: std::sync::OnceLock::new(),
         committed: (0..n.div_ceil(64)).map(|_| std::sync::atomic::AtomicU64::new(0)).collect(),
         backing,
+        unified: None,
     });
     let mut table = page_table_mut();
     let first = table.next_page;
@@ -1067,6 +1090,7 @@ pub extern "system" fn XMemFreePhysicalPages(n: usize, pages: *const usize) -> B
         let shown = SHOWN.read().unwrap_or_else(|e| e.into_inner());
         for slice in &gone {
             if slice.section.backing.is_none()
+                && slice.section.unified.is_none()
                 && !on_wine()
                 && let Some(&base) = slice.section.window.get()
                 && base != 0
@@ -1103,6 +1127,9 @@ struct View {
 impl View {
     /// Maps `n` slices from `slice` on.
     fn map(slice: &Slice, n: usize) -> Option<View> {
+        if slice.section.unified.is_some() {
+            return None;
+        }
         use windows_sys::Win32::System::Memory::{FILE_MAP_WRITE, MapViewOfFile};
         let (offset, len) = ((slice.index * PAGE) as u64, n * PAGE);
         // SAFETY: slices of a section we own; the view is ours until dropped.
@@ -1559,6 +1586,9 @@ pub extern "system" fn XMemMapPhysicalPages(
     // the mapping call that holds them.
     // SAFETY: the title passes `n` page numbers, or null.
     let pages = (!pages.is_null()).then(|| unsafe { std::slice::from_raw_parts(pages, n) }.to_vec());
+    if victory_gpu::um::active() {
+        return unified::map_pages(address, n, pages);
+    }
     if port_on()
         && let Some(pages) = &pages
     {
@@ -1619,6 +1649,9 @@ pub extern "system" fn XMemMapPhysicalPagesScatter(
         return 0;
     }
     lift_thread();
+    if victory_gpu::um::active() {
+        return unified::scatter(addresses, n, pages);
+    }
     if side_by_side() > 1 && n > 1 {
         // Read before any lock is taken, as in `XMemMapPhysicalPages`.
         let wanted: Vec<(usize, usize)> = (0..n)
@@ -1654,6 +1687,9 @@ pub extern "system" fn XMemMapPhysicalPagesScatter(
 /// the title maps pages into a pool view, then has the GPU map them into its tiled
 /// heap. Page by page; false if a source page is not mapped physical memory.
 pub fn map_alias(to: u64, from: u64, len: u64) -> bool {
+    if victory_gpu::um::active() {
+        return unified::alias(&[(to, from, len)]);
+    }
     let (to, from, len) = (to as usize, from as usize, len as usize);
     let _costed = Costed::begin(None);
     let _busy = Busy::begin();
@@ -1678,6 +1714,9 @@ pub fn map_alias(to: u64, from: u64, len: u64) -> bool {
 
 /// [`map_alias`] of many ranges, in order.
 pub fn map_aliases(ranges: &[(u64, u64, u64)]) -> bool {
+    if victory_gpu::um::active() {
+        return unified::alias(ranges);
+    }
     let _costed = Costed::begin(None);
     lift_thread();
     if side_by_side() <= 1 {
