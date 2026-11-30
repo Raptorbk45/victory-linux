@@ -556,6 +556,26 @@ pub fn bind_now(id: u32, offset: u64, len: usize, at: usize) -> Option<bool> {
     Some(ok)
 }
 
+/// [`bind`] for a caller whose pages the title's threads (and our own copies,
+/// [`crate::safecopy`]) reach only through the fault handler / the pool's window: the
+/// card is shown the pages at once (as `bind_now`, so no card-side `want` hook is
+/// needed), but they are NOT made real at their addresses: that waits for the first
+/// touch (`watch::touched`), the kernel's own use (`kernel_writing`, `reading`), or
+/// never (`safecopy::through`, DirectStorage through the pool window).
+/// `Some(true)` if all are bound; `None` as for [`bind`].
+pub fn bind_seen(id: u32, offset: u64, len: usize, at: usize) -> Option<bool> {
+    get()?;
+    want(at, len);
+    bind(id, offset, len, at)
+}
+
+/// Whether physical pages are bound lazily (`bind_seen`) and not made real at once
+/// (`bind_now`): the default; `VICTORY_UM_LAZY=0` goes back to `bind_now`.
+pub fn lazy_binds() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_UM_LAZY").is_none_or(|v| v != "0"))
+}
+
 pub fn unbind(at: usize, len: usize) -> Option<bool> {
     if get().is_none() || !aligned(at, len) {
         return None;

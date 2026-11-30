@@ -1,17 +1,23 @@
 //! Physical pages as `um` pools (`VICTORY_UM=1`, `victory_gpu::um::active()`):
 //! each allocation is a pool of the card driver's own memory, a mapping is
-//! a `lazy::bind_now` of consecutive pages of it over a host placeholder
+//! a `lazy::bind_seen` of consecutive pages of it over a host placeholder
 //! (the title's reservation), so the card reads and writes the very bytes
-//! the title does. Ported from victory-xmem (`xmem.rs` physical pages,
-//! `xmem/bind.rs`); the section/`MapViewOfFile3` model of the parent module
-//! is not used at all while `um` is active (no mixing: every section is a
-//! pool, every view is per 64 KiB page in `Physical::views`). `XMemVirtualQuery`
-//! reports a bound page the title has not touched as committed memory.
+//! the title does. By default a bound page stays Pending (a placeholder the
+//! title has not touched): the card is shown it at the bind, and it is made
+//! real at its address on the first touch. `VICTORY_UM_LAZY=0` goes back to
+//! `lazy::bind_now` (made real at once). Ported from victory-xmem (`xmem.rs`
+//! physical pages, `xmem/bind.rs`); the section/`MapViewOfFile3` model of the
+//! parent module is not used at all while `um` is active (no mixing: every
+//! section is a pool, every view is per 64 KiB page in `Physical::views`).
+//! `XMemVirtualQuery` reports a bound page the title has not touched as
+//! committed memory.
 //!
-//! TODO(xmem): pages are made real (CPU-mapped) at bind time. xmem leaves
-//! them pending until the first touch (watch.rs `touched`/`reading`/
-//! `kernel_writing`/`pending` hooks, safecopy `Piece::Through/Hole`, host.rs
-//! `lazy::want`); port those and use `lazy::bind` here instead of `bind_now`.
+//! TODO(xmem): `lazy::want` hooks per GPU use site (xmem host.rs:5331/5352/
+//! 5369, shadow.rs:1597/1600, draw.rs:2101/2412, memory.rs:489/513): not
+//! needed while the bind already shows the pages to the card; needed to hide
+//! them until the GPU reads them (swap `bind_seen` for `bind`). `texture.rs`
+//! `lazy::linear`/`there`/`run` (xmem texture.rs:1314/1664/1682);
+//! `records.rs`; and VRAM `COMBINED`.
 
 use super::*;
 
@@ -322,7 +328,13 @@ fn run(physical: &mut Physical, ops: &[Op], mode: Mode) -> bool {
         tracing::warn!("a physical page that is not a unified pool while unified memory is on");
         return false;
     };
-    if victory_gpu::um::lazy::bind_now(id, (first.index * PAGE) as u64, len, base) != Some(true) {
+    let offset = (first.index * PAGE) as u64;
+    let bound = if victory_gpu::um::lazy::lazy_binds() {
+        victory_gpu::um::lazy::bind_seen(id, offset, len, base)
+    } else {
+        victory_gpu::um::lazy::bind_now(id, offset, len, base)
+    };
+    if bound != Some(true) {
         return false;
     }
     // Noted before the GPU side is told: bytes DirectStorage put in earlier,
