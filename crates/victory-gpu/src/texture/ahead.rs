@@ -177,6 +177,7 @@ fn claim(resource: This, first: u32, there: u64) -> Option<Taken> {
     super::PICKING.set(prev);
     let Some(staging) = staging.filter(|s| {
         !s.on_demand && s.first == s.level0 && !s.uploaded.load(Relaxed) && s.once.load(Relaxed)
+            && (!crate::um::touches_card(s.memory as usize, s.read))
     }) else {
         return turned_down();
     };

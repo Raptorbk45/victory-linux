@@ -2110,7 +2110,7 @@ pub(crate) fn card_accounting(room: bool, due: [u64; 5], never: Vec<(u64, u64)>,
                 c[6] += 1;
                 continue;
             };
-            if layout.size == 0 || crate::texture::committed(memory as *const u8, layout.size as usize) {
+            if layout.size == 0 || crate::texture::gpu_mapped(memory as *const u8, layout.size as usize) {
                 continue;
             }
             c[3] += 1;
@@ -2122,7 +2122,7 @@ pub(crate) fn card_accounting(room: bool, due: [u64; 5], never: Vec<(u64, u64)>,
             let there = |from: u64, to: u64| {
                 (0..u64::from(layout.slices)).all(|slice| {
                     let at = memory as u64 + slice * layout.slice_size + from;
-                    crate::texture::committed(at as *const u8, (to - from) as usize)
+                    crate::texture::gpu_mapped(at as *const u8, (to - from) as usize)
                 })
             };
             let all: u64 = mips.iter().map(texels).sum::<u64>().max(1);
@@ -2454,7 +2454,7 @@ pub(crate) fn targets_census() -> [u64; 12] {
         add(0);
         let placed = r.host.placed.load(Relaxed);
         // Its first page: what is there of a texture starts there.
-        let unmapped = placed && !crate::texture::committed(r.data().cast_const(), 1);
+        let unmapped = placed && !crate::texture::gpu_mapped(r.data().cast_const(), 1);
         let idle = crate::host::long_ago(r.host.used.load(Relaxed), 30_000, 60)
             && std::sync::Arc::strong_count(host) == 1
             && crate::host::references(&host.texture) == 1;
@@ -2510,7 +2510,7 @@ pub(crate) fn census() -> [u64; 10] {
                     placed_filled += 1;
                     // Its first page: a texture's smallest mips lie there,
                     // and are mapped first and unmapped last.
-                    if placed_filled.is_multiple_of(EVERY) && !crate::texture::committed(r.data().cast_const(), 1) {
+                    if placed_filled.is_multiple_of(EVERY) && !crate::texture::gpu_mapped(r.data().cast_const(), 1) {
                         count[8] += host.bytes * EVERY;
                         if crate::host::references(&host.texture) > 1 {
                             count[9] += host.bytes * EVERY;
