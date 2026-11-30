@@ -5,7 +5,8 @@
 //! the title does. Ported from victory-xmem (`xmem.rs` physical pages,
 //! `xmem/bind.rs`); the section/`MapViewOfFile3` model of the parent module
 //! is not used at all while `um` is active (no mixing: every section is a
-//! pool, every view is per 64 KiB page in `Physical::views`).
+//! pool, every view is per 64 KiB page in `Physical::views`). `XMemVirtualQuery`
+//! reports a bound page the title has not touched as committed memory.
 //!
 //! TODO(xmem): pages are made real (CPU-mapped) at bind time. xmem leaves
 //! them pending until the first touch (watch.rs `touched`/`reading`/

@@ -337,7 +337,20 @@ pub extern "system" fn XMemVirtualQuery(
             return 0;
         }
         let info = &mut *out;
-        // TODO(xmem): lazy Pending query (xmem.rs:325): not needed while physical pages are made real at bind (unified.rs); needed once they are left pending.
+        let page = address as usize & !(PAGE - 1);
+        if info.host.State != MEM_COMMIT
+            && process == GetCurrentProcess()
+            && victory_gpu::um::lazy::state(page) == victory_gpu::um::lazy::Kind::Pending
+        {
+            // A page the table has bound but the title has not touched is a placeholder to
+            // the host (made real on first touch): to the title it is committed memory.
+            const MEM_PRIVATE: u32 = 0x2_0000;
+            info.host.BaseAddress = page as *mut c_void;
+            info.host.RegionSize = victory_gpu::um::lazy::bound_run(page, 1 << 30).max(PAGE);
+            info.host.State = MEM_COMMIT;
+            info.host.Protect = PAGE_READWRITE;
+            info.host.Type = MEM_PRIVATE;
+        }
         info.flags = if info.host.State == MEM_COMMIT {
             GRAPHICS
         } else {
