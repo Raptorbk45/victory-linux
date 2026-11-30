@@ -24,8 +24,8 @@ use windows_sys::Win32::System::Memory::{
     MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE, MEM_REPLACE_PLACEHOLDER, MEM_RESERVE,
     MEM_RESERVE_PLACEHOLDER, MEM_RESET, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS,
     MapViewOfFile3, MemExtendedParameterAddressRequirements, PAGE_NOACCESS, PAGE_READWRITE,
-    SEC_COMMIT, SEC_RESERVE, UnmapViewOfFile2, VirtualAlloc, VirtualAlloc2, VirtualFree,
-    VirtualQueryEx,
+    ResetWriteWatch, SEC_COMMIT, SEC_RESERVE, UnmapViewOfFile2, VirtualAlloc, VirtualAlloc2,
+    VirtualFree, VirtualQueryEx,
 };
 use windows_sys::Win32::System::ProcessStatus::{
     K32GetPerformanceInfo, K32GetProcessMemoryInfo, PERFORMANCE_INFORMATION,
@@ -86,12 +86,24 @@ const MEM_WRITE_WATCH: u32 = 0x20_0000;
 /// the title's BVH builder refuses one above; the title asks for its GPU heap
 /// with no field). Decision 0001.
 fn address_range(flags: u64) -> (usize, usize) {
+    let um = victory_gpu::um::active();
     let bits = match (flags & ADDRESS_32BIT, flags >> 12 & 7) {
         (0, 0) => 40,
         (0, field) => 47 - field,
-        _ => return (0, u32::MAX as usize),
+        _ => {
+            return if um {
+                (victory_gpu::um::SPACE.0, u32::MAX as usize)
+            } else {
+                (0, u32::MAX as usize)
+            };
+        }
     };
-    (1 << 32, (1 << bits) - 1)
+    let highest = (1 << bits) - 1;
+    if um {
+        (1 << 32, highest.min(victory_gpu::um::SPACE.1 - 1))
+    } else {
+        (1 << 32, highest)
+    }
 }
 
 pub extern "system" fn XMemVirtualAlloc(
@@ -132,6 +144,27 @@ pub extern "system" fn XMemVirtualAlloc(
     let mut kind = kind & !(PAGES_2M | PAGES_64K_BIT);
     if placeholder {
         kind |= MEM_RESERVE | MEM_RESERVE_PLACEHOLDER;
+    }
+    let um = victory_gpu::um::active();
+    let combined = asked & 0x400 != 0;
+    let backed = um
+        && !placeholder
+        && base.is_null()
+        && kind & MEM_COMMIT != 0
+        && kind & MEM_RESERVE_PLACEHOLDER == 0
+        && protect == PAGE_READWRITE
+        && size >= PAGE
+        && size.is_multiple_of(4096);
+    // TODO(xmem): lazy::reserved for placeholders (physical-page views)
+    let spanned = backed;
+    let asked_size = size;
+    let size = if spanned {
+        size.next_multiple_of(victory_gpu::um::CELL)
+    } else {
+        size
+    };
+    if spanned {
+        requirements.Alignment = victory_gpu::um::CELL;
     }
     let mut parameter = MEM_EXTENDED_PARAMETER::default();
     parameter.Anonymous1._bitfield = MemExtendedParameterAddressRequirements as u64;
@@ -190,14 +223,61 @@ pub extern "system" fn XMemVirtualAlloc(
     if !at.is_null() && !placeholder {
         victory_gpu::title_memory_allocated(at as usize, size);
     }
+    if !at.is_null() && spanned {
+        victory_gpu::um::span(at as usize, size);
+    }
+    if !at.is_null() && !base.is_null() && kind & MEM_COMMIT != 0 {
+        victory_gpu::um::lazy::eager(at as usize, size, true);
+    }
+    if !at.is_null() && backed {
+        back(at as usize, asked_size.next_multiple_of(4096), combined);
+    }
     // (The Starry Studio's sandbox asks for its 32-bit heap with kind 0x42000,
     // without the 64 KiB page bits: not `placeholder` above, though the host
     // makes a placeholder of it all the same.)
+    let size = asked_size;
     if !at.is_null() && constrained && kind & MEM_COMMIT == 0 && flags & ADDRESS_32BIT != 0 {
         LOW_RESERVATIONS.lock().unwrap_or_else(|e| e.into_inner()).push((at as usize, size));
     }
     note_protection(asked, kind, flags, at as usize, size);
     at
+}
+
+static BACKED: Mutex<BTreeMap<usize, (usize, u32)>> = Mutex::new(BTreeMap::new());
+
+fn back(at: usize, size: usize, combined: bool) {
+    let Some((id, _)) = victory_gpu::um::pool(size as u64, combined) else {
+        tracing::warn!(
+            at = format_args!("{at:#x}"),
+            size,
+            "unified memory: no pool for committed graphics memory; copies there as before"
+        );
+        victory_gpu::um::refuse();
+        return;
+    };
+    if !victory_gpu::um::alias(id, 0, size, at) {
+        tracing::warn!(
+            at = format_args!("{at:#x}"),
+            size,
+            "unified memory: committed graphics memory not shown by the driver; copies there as before"
+        );
+        victory_gpu::um::pool_gone(id);
+        victory_gpu::um::refuse();
+        return;
+    }
+    unsafe { ResetWriteWatch(at as *const c_void, size) };
+    BACKED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(at, (size, id));
+}
+
+fn unback(at: usize) {
+    let Some((size, id)) = BACKED.lock().unwrap_or_else(|e| e.into_inner()).remove(&at) else {
+        return;
+    };
+    victory_gpu::um::unalias(at, size);
+    victory_gpu::um::pool_gone(id);
 }
 
 /// What the title asks its memory to be (the console's protection, with the
@@ -250,6 +330,7 @@ pub extern "system" fn XMemVirtualQuery(
             return 0;
         }
         let info = &mut *out;
+        // TODO(xmem): lazy Pending query (xmem.rs:325)
         info.flags = if info.host.State == MEM_COMMIT {
             GRAPHICS
         } else {
@@ -335,6 +416,24 @@ pub extern "system" fn XMemFree(address: *mut c_void, attributes: u64) {
 
 /// The system allocator behind [`XMemAlloc`].
 pub extern "system" fn XMemAllocDefault(size: usize, attributes: u64) -> *mut c_void {
+    let um = victory_gpu::um::active();
+    if um && attributes & ALLOC_32BIT == 0 && size >= PAGE {
+        let align = 1usize << (attributes >> ALIGNMENT_SHIFT & 0x1f).max(4);
+        if align <= victory_gpu::um::CELL
+            && let Some(total) = size.checked_add(align)
+        {
+            let block = allocate_unified(total);
+            if !block.is_null() {
+                unsafe {
+                    let user = block.cast::<u8>().add(align);
+                    user.sub(HEADER)
+                        .cast::<[usize; 2]>()
+                        .write([UNIFIED_BLOCK, align]);
+                    return user.cast();
+                }
+            }
+        }
+    }
     if attributes & ALLOC_32BIT != 0 {
         return XMemVirtualAlloc(
             std::ptr::null_mut(),
@@ -383,6 +482,14 @@ pub extern "system" fn XMemFreeDefault(address: *mut c_void, attributes: u64) {
         }
         let user = address.cast::<u8>();
         let [size, align] = user.sub(HEADER).cast::<[usize; 2]>().read();
+        if size == UNIFIED_BLOCK {
+            let block = user.sub(align);
+            victory_gpu::title_memory_freed(block as usize, 0);
+            unback(block as usize);
+            victory_gpu::um::span_gone(block as usize);
+            VirtualFree(block.cast(), 0, MEM_RELEASE);
+            return;
+        }
         TITLE_HEAP_BYTES.fetch_sub(size, Ordering::Relaxed);
         dealloc(
             user.sub(align),
@@ -662,6 +769,7 @@ fn page_table_mut() -> RwLockWriteGuard<'static, Pages> {
 }
 
 /// `count` is in and out (pages wanted, pages given); all or nothing here.
+// TODO(xmem): physical pages as um pools + lazy::bind (xmem.rs:628-700, bind.rs): the 174 MB constants buffer and view memory live here; needs GPU-side Shadow integration (stage 4)
 pub extern "system" fn XMemAllocatePhysicalPages(
     flags: u64,
     count: *mut usize,
@@ -2280,34 +2388,109 @@ pub extern "system" fn XMemTransferMemory(kind: u32, size: usize) -> BOOL {
 /// first: the address may be other memory's the moment it is free.
 extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u32) -> BOOL {
     const MEM_COALESCE_PLACEHOLDERS: u32 = 1;
+    let um = victory_gpu::um::active();
     // Splitting and joining placeholders changes nothing they show.
     if kind & (MEM_PRESERVE_PLACEHOLDER | MEM_COALESCE_PLACEHOLDERS) == 0 {
+        if um {
+            if kind & MEM_RELEASE != 0 {
+                unback(address as usize);
+                victory_gpu::um::span_gone(address as usize);
+            }
+            victory_gpu::um::lazy::eager(address as usize, size, false);
+        }
         victory_gpu::title_memory_freed(address as usize, size);
     }
     // SAFETY: the title's own arguments.
     unsafe { VirtualFree(address, size, kind) }
 }
 
+const UNIFIED_BLOCK: usize = usize::MAX;
+
+fn reserve_unified(size: usize, kind: u32) -> *mut c_void {
+    let space = victory_gpu::um::SPACE;
+    let mut requirements = MEM_ADDRESS_REQUIREMENTS {
+        LowestStartingAddress: (1usize << 32) as *mut c_void,
+        HighestEndingAddress: (space.1 - 1) as *mut c_void,
+        Alignment: victory_gpu::um::CELL,
+    };
+    let mut parameter = MEM_EXTENDED_PARAMETER::default();
+    parameter.Anonymous1._bitfield = MemExtendedParameterAddressRequirements as u64;
+    parameter.Anonymous2.Pointer = (&raw mut requirements).cast();
+    unsafe {
+        VirtualAlloc2(
+            GetCurrentProcess(),
+            std::ptr::null_mut(),
+            size.next_multiple_of(victory_gpu::um::CELL),
+            kind,
+            PAGE_READWRITE,
+            &mut parameter,
+            1,
+        )
+    }
+}
+
+fn allocate_unified(size: usize) -> *mut c_void {
+    let at = reserve_unified(size, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH);
+    if !at.is_null() {
+        victory_gpu::title_memory_allocated(at as usize, size);
+        victory_gpu::um::span(at as usize, size.next_multiple_of(victory_gpu::um::CELL));
+        back(at as usize, size.next_multiple_of(4096), false);
+    }
+    at
+}
+
+extern "system" fn title_virtual_alloc(
+    address: *mut c_void,
+    size: usize,
+    kind: u32,
+    protect: u32,
+) -> *mut c_void {
+    let backed = address.is_null()
+        && kind & MEM_COMMIT != 0
+        && kind & !(MEM_COMMIT | MEM_RESERVE | MEM_WRITE_WATCH | 0x10_0000) == 0
+        && protect == PAGE_READWRITE
+        && size >= PAGE;
+    if backed {
+        let at = allocate_unified(size);
+        if !at.is_null() {
+            return at;
+        }
+    }
+    let at = unsafe { VirtualAlloc(address, size, kind, protect) };
+    if !at.is_null() && !address.is_null() && kind & MEM_COMMIT != 0 {
+        victory_gpu::um::lazy::eager(at as usize, size, true);
+    }
+    at
+}
+
 pub(crate) fn module() -> HleModule {
+    let um = victory_gpu::um::active();
+    let mut exports = vec![
+        crate::HleExport { name: "VirtualFree", address: title_virtual_free as *const () as usize },
+        hle_export!(XMemAlloc),
+        hle_export!(XMemFree),
+        hle_export!(XMemAllocDefault),
+        hle_export!(XMemFreeDefault),
+        hle_export!(XMemIsToolsMemAvailable),
+        hle_export!(XMemAllocatePhysicalPages),
+        hle_export!(XMemFreePhysicalPages),
+        hle_export!(XMemMapPhysicalPages),
+        hle_export!(XMemMapPhysicalPagesScatter),
+        hle_export!(XMemVirtualAlloc),
+        hle_export!(XMemVirtualQuery),
+        hle_export!(XMemGetWorkingSetStatistics),
+        hle_export!(XMemTransferMemory),
+    ];
+    if um {
+        exports.push(crate::HleExport {
+            name: "VirtualAlloc",
+            address: title_virtual_alloc as *const () as usize,
+        });
+    }
     HleModule {
         name: "xmem",
         dlls: &["xmem.dll", "kernel32.dll", "kernelbase.dll", "api-ms-win-core-memory-*"],
-        exports: vec![
-            crate::HleExport { name: "VirtualFree", address: title_virtual_free as *const () as usize },
-            hle_export!(XMemAlloc),
-            hle_export!(XMemFree),
-            hle_export!(XMemAllocDefault),
-            hle_export!(XMemFreeDefault),
-            hle_export!(XMemIsToolsMemAvailable),
-            hle_export!(XMemAllocatePhysicalPages),
-            hle_export!(XMemFreePhysicalPages),
-            hle_export!(XMemMapPhysicalPages),
-            hle_export!(XMemMapPhysicalPagesScatter),
-            hle_export!(XMemVirtualAlloc),
-            hle_export!(XMemVirtualQuery),
-            hle_export!(XMemGetWorkingSetStatistics),
-            hle_export!(XMemTransferMemory),
-        ],
+        exports,
     }
 }
 

@@ -507,6 +507,11 @@ pub fn on() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_UM").is_some_and(|v| v == "1"))
 }
 
+/// um is requested (VICTORY_UM=1) AND the patched driver took it (load() succeeded).
+pub fn active() -> bool {
+    on() && get().is_some()
+}
+
 fn load() -> Option<Um> {
     if !on() {
         return None;
