@@ -10774,6 +10774,13 @@ fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
     if crate::safecopy::on() {
         // SAFETY: the destination is mapped writable memory of `len` bytes;
         // a source page that is not there fails the copy.
+        if len >= 64 && crate::um::touches_card(src as usize, len) {
+            let whole = unsafe { crate::safecopy::read_wc(dst, src, len) };
+            if whole {
+                crate::um::VRAM_READ.fetch_add(len as u64, Ordering::Relaxed);
+            }
+            return whole;
+        }
         return unsafe { crate::safecopy::copy(dst, src, len) };
     }
     let mut done = 0;
