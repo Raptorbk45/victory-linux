@@ -1603,18 +1603,26 @@ fn into_destination(
     mut fill: impl FnMut(&mut [u8]) -> Result<usize, HRESULT>,
 ) -> Result<(), HRESULT> {
     if request.options & PAGE_DESTINATION == 0 {
+        // Pages of the unified memory bound in one run of one pool: the bytes land through
+        // the pool's own window, with no need to make them real at their addresses.
+        let window = victory_gpu::um::lazy::linear(request.destination as usize, len);
         // Raw reads land through the kernel, which does not fault into the
         // GPU side's guard on title buffers; open them first, and until the
         // bytes are there.
-        let writing = victory_gpu::kernel_writing(request.destination as usize, len);
+        let writing = window
+            .is_none()
+            .then(|| victory_gpu::kernel_writing(request.destination as usize, len));
         // SAFETY: the title's destination holds `destination_size` bytes, at
-        // least `len`, and nothing else writes it until completion.
-        let out = unsafe { std::slice::from_raw_parts_mut(request.destination.cast::<u8>(), len) };
+        // least `len`, and nothing else writes it until completion; with a
+        // window, `len` bytes of the pool, bound just above.
+        let out = unsafe {
+            std::slice::from_raw_parts_mut(window.unwrap_or(request.destination as usize) as *mut u8, len)
+        };
         let filled = fill(out).map(drop);
         drop(writing);
         // Again now that the bytes are there: a texture looked at in between
         // was uploaded without them (`xmem::pages_written`).
-        if super::xmem::stream_notice() {
+        if window.is_some() || super::xmem::stream_notice() {
             victory_gpu::kernel_will_write(request.destination as usize, len);
         } else {
             victory_gpu::title_memory_written(request.destination as usize, len, false);
