@@ -587,6 +587,18 @@ pub(crate) struct State {
         (u64, usize, bool),
         std::hash::BuildHasherDefault<crate::host::AddressHash>,
     >,
+    /// Buffer views of unordered access that `scan` made ready in this
+    /// list, by (record words, whether the stage stores): the list's epoch
+    /// and the count of changes of the title's buffer map when it did. The
+    /// refresh and the write note it makes are done once per range until the
+    /// list changes (`HostList::changed_something`), so the same view in the
+    /// same epoch has nothing left to do. Never for the culling write
+    /// bitmap's table (`precise`): its pending range is consumed per draw.
+    uav_seen: std::collections::HashMap<
+        (u64, bool),
+        (u64, u64),
+        std::hash::BuildHasherDefault<crate::host::AddressHash>,
+    >,
     root_side: std::collections::HashMap<u64, u64>,
     counts: [u32; 6],
     settled: (u64, usize, u32),
@@ -641,6 +653,7 @@ impl State {
         }
         self.scanned.clear();
         self.ready.clear();
+        self.uav_seen.clear();
         self.root_side.clear();
         self.reflection_miss = None;
         self.root_srv_slots.clear();
@@ -1155,6 +1168,7 @@ impl State {
             root_uav_slots,
             scanned,
             ready,
+            uav_seen,
             root_side
         );
         self.pipeline = pipeline as usize;
@@ -2664,8 +2678,19 @@ impl State {
                 if written {
                     #[cfg(feature = "diagnostics")]
                     let mut uav = sub::Lap::new();
-                    if let Some(view) = crate::descriptor::view(at) {
-                        table_readable(list, ResourceType::Uav, &view, group.slot, k * 8);
+                    let precise = WRITE_PAGES.get()
+                        && (group.slot, k * 8) == victory_shader::emit::write_pages::TABLE;
+                    let memo = (u64::from(words[2]) << 32 | u64::from(words[1]), STORES.get());
+                    // Taken before the work: if the work changes the list,
+                    // the stamp is stale and the next ask does the work again.
+                    let stamp = (list.epoch(), crate::shadow::buffers_changed());
+                    if precise || self.uav_seen.get(&memo) != Some(&stamp) {
+                        if let Some(view) = crate::descriptor::view(at) {
+                            table_readable(list, ResourceType::Uav, &view, group.slot, k * 8);
+                            if !precise {
+                                self.uav_seen.insert(memo, stamp);
+                            }
+                        }
                     }
                     #[cfg(feature = "diagnostics")]
                     uav.mark(sub::RT_UAV);
