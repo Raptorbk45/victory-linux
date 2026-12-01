@@ -91,7 +91,7 @@ fn menu_size(rows: usize) -> (u32, u32) {
 
 /// Layout size in units. One unit is a sixth of a regular-font character's
 /// width on both axes, so the panel always scales evenly.
-const FULL_SIZE: (u32, u32) = (660, 216);
+const FULL_SIZE: (u32, u32) = (660, 230);
 const COMPACT_SIZE: (u32, u32) = (420, 66);
 /// Gap to both screen edges of whichever corner the panel sits in.
 const MARGIN: i32 = 12;
@@ -501,6 +501,7 @@ const COL_GREEN: COLORREF = rgb(92, 222, 130);
 const COL_AMBER: COLORREF = rgb(240, 190, 78);
 const COL_RED: COLORREF = rgb(236, 86, 86);
 const COL_CYAN: COLORREF = rgb(104, 206, 244);
+const COL_ORANGE: COLORREF = rgb(240, 140, 60);
 
 fn fps_col(fps: f64) -> COLORREF {
     if fps >= 29.0 {
@@ -520,6 +521,47 @@ fn ms_col(ms: f64) -> COLORREF {
     } else {
         COL_RED
     }
+}
+
+/// Milliseconds a frame the GPU was busy (the frame time less its idle share).
+fn gpu_busy_ms(s: &Snapshot) -> f64 {
+    let idle = (s.c[1] / 1e3).min(s.ms);
+    (s.ms - idle).max(0.0)
+}
+
+/// One line: what holds the frame rate back now, and its colour.
+fn advisor_line(s: &Snapshot) -> (String, COLORREF) {
+    let gb = |b: u64| b as f64 / (1u64 << 30) as f64;
+    // Pipelines actively being made are the limit only while that lasts.
+    // (Deliberately NOT `dropped >= 1`: on a warm build a steady handful of dropped
+    // draws would mask a CPU-bound frame.)
+    if s.making > 0 {
+        return (
+            format!("PROCESSING SHADERS: {} BEING MADE", s.making),
+            COL_AMBER,
+        );
+    }
+    if s.vram_budget > 0 && u128::from(s.vram_used) * 100 >= u128::from(s.vram_budget) * 97 {
+        return (
+            format!(
+                "VRAM FULL {:.1}/{:.1} GiB: SWAPPING",
+                gb(s.vram_used),
+                gb(s.vram_budget)
+            ),
+            COL_RED,
+        );
+    }
+    let gpu = gpu_busy_ms(s);
+    if gpu >= s.ms * 0.85 {
+        return (
+            format!("GPU MAXED: BUSY {:.0} OF {:.0} MS", gpu, s.ms),
+            COL_ORANGE,
+        );
+    }
+    (
+        format!("CPU IS THE LIMIT: GPU {:.0} OF {:.0} MS", gpu, s.ms),
+        COL_GREEN,
+    )
 }
 
 fn pct_col(pct: f64, warn: f64, crit: f64) -> COLORREF {
@@ -827,6 +869,8 @@ struct Snapshot {
     sys_cpu_pct: f64,
     c: [f64; COUNTERS],
     dropped: u64,
+    /// Host pipelines queued and not made yet (the shader-compile sign of the advisor).
+    making: u64,
     overlay_us: f64,
     adapter: String,
     cpu: &'static str,
@@ -1196,8 +1240,7 @@ impl GdiSurface {
         } else {
             0.0
         };
-        let gpu_idle = (s.c[1] / 1e3).min(s.ms);
-        let gpu_busy = (s.ms - gpu_idle).max(0.0);
+        let gpu_busy = gpu_busy_ms(s);
         let hitch_col = if s.hitches_10s == 0 {
             COL_GREEN
         } else {
@@ -1567,6 +1610,17 @@ impl GdiSurface {
             "Commit left",
             &format!("{:.1} GB", gb(s.commit_left)),
             COL_DIM,
+        );
+
+        // ── What limits the frame rate now (the FPS advisor) ──
+        let (advice, advice_col) = advisor_line(s);
+        self.text(
+            self.font_bold,
+            c1,
+            r(13) + 3,
+            self.wide - 2 * c1,
+            &advice,
+            advice_col,
         );
     }
 
@@ -2197,6 +2251,7 @@ impl Panel {
             sys_cpu_pct: self.cpu.sys_pct,
             c,
             dropped: crate::draw::dropped_now(),
+            making: crate::pipeline::making(),
             overlay_us,
             adapter,
             cpu: cpu_name(),
@@ -2438,6 +2493,7 @@ mod tests {
             sys_cpu_pct: if stress { 99.0 } else { 80.0 },
             c,
             dropped: if stress { 1834 } else { 0 },
+            making: if stress { 40 } else { 0 },
             overlay_us: if stress { 1210.0 } else { 433.0 },
             adapter: if stress {
                 "AMD Radeon RX 7900 XTX (RADV NAVI31)"
@@ -2474,6 +2530,33 @@ mod tests {
             mem_load_pct: if stress { 97 } else { 68 },
             bars_ms: bars,
         }
+    }
+
+    #[test]
+    fn the_advisor_names_what_limits_the_frame_rate() {
+        let base = || sample(false);
+        // making wins over everything
+        assert!(advisor_line(&Snapshot { making: 40, ..base() })
+            .0
+            .starts_with("PROCESSING SHADERS"));
+        // VRAM >= 97% of budget
+        let full = Snapshot { vram_used: 98, vram_budget: 100, ..base() };
+        assert!(advisor_line(&full).0.starts_with("VRAM FULL"));
+        // GPU busy >= 85% of the frame: c[1] is GPU idle us per frame; idle 0 => busy == ms
+        let mut gpu = base();
+        gpu.making = 0;
+        gpu.vram_used = 0;
+        gpu.c[1] = 0.0;
+        gpu.ms = 20.0;
+        assert!(advisor_line(&gpu).0.starts_with("GPU MAXED"));
+        // GPU mostly idle: CPU limit; dropped draws must NOT matter
+        let mut cpu = base();
+        cpu.making = 0;
+        cpu.vram_used = 0;
+        cpu.ms = 20.0;
+        cpu.c[1] = 15_000.0;
+        cpu.dropped = 300;
+        assert!(advisor_line(&cpu).0.starts_with("CPU IS THE LIMIT"));
     }
 
     fn write_bmp(path: &std::path::Path, surf: &GdiSurface) {
