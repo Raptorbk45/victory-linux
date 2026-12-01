@@ -19,6 +19,8 @@ use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObj
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Interface, PCWSTR, w};
 
+use crate::segments::{self, F, Op, Q};
+
 /// Resource states without the console's own bits (compression hints from
 /// bit 25 up), which the host rejects.
 pub(crate) fn pc_state(state: u32) -> u32 {
@@ -58,6 +60,25 @@ pub(crate) struct Host {
     /// The adapter the device is on, for its memory budget
     /// ([`Host::video_memory`]); `None` if the system does not name it.
     adapter: Option<IDXGIAdapter3>,
+    /// With `VICTORY_COMPUTE_QUEUE`: the host's compute queue and its
+    /// fences; `None` off.
+    compute: Option<ComputeSide>,
+}
+
+/// With `VICTORY_COMPUTE_QUEUE` (`1` or `serial`): the host's compute queue
+/// and the fences that order it with `Host::queue` (§4.3 of
+/// runs/opus-f2-compute-queue.md). F2-1: it only gets each submission's
+/// main signal; no list runs on it yet.
+struct ComputeSide {
+    queue: ID3D12CommandQueue,
+    /// C.main: every submission N signals it with N.
+    fence: ID3D12Fence,
+    /// G.handoff, C.handoff.
+    handoff: [ID3D12Fence; 2],
+    handoff_values: Mutex<[u64; 2]>,
+    /// The last submission number that executed lists on each queue [Gfx, Compute].
+    last_work: [std::sync::atomic::AtomicU64; 2],
+    serial: bool,
 }
 
 // SAFETY: D3D12 devices, queues, fences and descriptor heaps are
@@ -65,6 +86,16 @@ pub(crate) struct Host {
 unsafe impl Send for Host {}
 // SAFETY: as above.
 unsafe impl Sync for Host {}
+
+/// `VICTORY_COMPUTE_QUEUE`'s value, read once.
+pub(crate) fn compute_queue_mode() -> segments::Mode {
+    static MODE: OnceLock<segments::Mode> = OnceLock::new();
+    *MODE.get_or_init(|| segments::mode_of(std::env::var("VICTORY_COMPUTE_QUEUE").ok().as_deref()))
+}
+
+pub(crate) fn compute_queue_on() -> bool {
+    compute_queue_mode() != segments::Mode::Off
+}
 
 /// Host objects the title let go of while a submission may still use them
 /// (a texture its descriptors name, a descriptor slot's old resource), by
@@ -880,6 +911,28 @@ fn create() -> windows::core::Result<Host> {
             ..Default::default()
         })?;
         let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
+        let compute = if compute_queue_on() {
+            let queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+                Type: D3D12_COMMAND_LIST_TYPE_COMPUTE,
+                Priority: D3D12_COMMAND_QUEUE_PRIORITY_NORMAL.0,
+                ..Default::default()
+            })?;
+            let side = ComputeSide {
+                queue,
+                fence: device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?,
+                handoff: [
+                    device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?,
+                    device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?,
+                ],
+                handoff_values: Mutex::new([0; 2]),
+                last_work: Default::default(),
+                serial: compute_queue_mode() == segments::Mode::Serial,
+            };
+            tracing::info!(mode = ?compute_queue_mode(), "the title's compute lists run on a compute queue of the host (VICTORY_COMPUTE_QUEUE); F2-1: no list is routed to it yet, it only gets each submission's signal");
+            Some(side)
+        } else {
+            None
+        };
         let event = CreateEventW(None, false, false, None)?;
         let rtvs: ID3D12DescriptorHeap =
             device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
@@ -924,6 +977,7 @@ fn create() -> windows::core::Result<Host> {
             next_rtv: AtomicU32::new(0),
             presenter: Mutex::new(None),
             adapter,
+            compute,
         })
     }
 }
@@ -1290,7 +1344,7 @@ pub(crate) static PRELUDE_POOL_STATS: [std::sync::atomic::AtomicU64; 3] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
 fn take_prelude(host: &Host) -> Option<Pooled> {
-    let completed = unsafe { host.fence.GetCompletedValue() };
+    let completed = host.completed();
     let taken = {
         let mut pool = PRELUDE_POOL.lock().unwrap_or_else(|e| e.into_inner());
         pool.iter()
@@ -3097,7 +3151,7 @@ fn relay_worker() {
                     })
                     .collect();
                 // SAFETY: a plain query.
-                let completed = unsafe { host.fence.GetCompletedValue() };
+                let completed = host.completed();
                 let n = landable(&fences, completed);
                 if n == 0 {
                     // The first thing is a flight the card has not run.
@@ -3121,12 +3175,8 @@ fn relay_worker() {
                 let waiting = crate::clock::Instant::now();
                 #[cfg(feature = "diagnostics")]
                 let _card = crate::timeline::card_wait(Some(target));
-                // SAFETY: the host's fence and this thread's event.
-                let waited = unsafe {
-                    host.fence.SetEventOnCompletion(target, event).map(|()| {
-                        WaitForSingleObject(event, INFINITE);
-                    })
-                };
+                // SAFETY: the host's fences and this thread's event.
+                let waited = host.wait_all(target, event);
                 if waited.is_err() {
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }
@@ -3629,6 +3679,165 @@ impl Host {
         })
     }
 
+    /// The queue a plan's op runs on.
+    fn queue_of(&self, q: Q) -> &ID3D12CommandQueue {
+        match q {
+            Q::Gfx => &self.queue,
+            Q::Compute => &self
+                .compute
+                .as_ref()
+                .expect("a compute op without the compute queue")
+                .queue,
+        }
+    }
+
+    /// The fence a plan's op waits on or signals.
+    fn fence_of(&self, f: F) -> &ID3D12Fence {
+        match f {
+            F::Main(Q::Gfx) => &self.fence,
+            F::Main(Q::Compute) => &self
+                .compute
+                .as_ref()
+                .expect("the compute main fence without the compute queue")
+                .fence,
+            F::Handoff(Q::Gfx) => &self
+                .compute
+                .as_ref()
+                .expect("a handoff without the compute queue")
+                .handoff[0],
+            F::Handoff(Q::Compute) => &self
+                .compute
+                .as_ref()
+                .expect("a handoff without the compute queue")
+                .handoff[1],
+        }
+    }
+
+    /// Everything sent up to here has finished on both queues: min(G.main,
+    /// C.main); without the compute queue, G.main.
+    pub(crate) fn completed(&self) -> u64 {
+        // SAFETY: a plain query.
+        let gfx = unsafe { self.fence.GetCompletedValue() };
+        match &self.compute {
+            // SAFETY: a plain query.
+            Some(c) => gfx.min(unsafe { c.fence.GetCompletedValue() }),
+            None => gfx,
+        }
+    }
+
+    /// Waits until both Main fences reach `value` (event: an auto-reset
+    /// event of the caller; HANDLE::default(): blocking SetEventOnCompletion).
+    fn wait_all(&self, value: u64, event: HANDLE) -> windows::core::Result<()> {
+        let blocking = event.is_invalid() || event == HANDLE::default();
+        // SAFETY: plain queries and the caller's event.
+        let wait_one = |fence: &ID3D12Fence, always: bool| -> windows::core::Result<()> {
+            unsafe {
+                if !always && fence.GetCompletedValue() >= value {
+                    return Ok(());
+                }
+                fence.SetEventOnCompletion(value, event)?;
+            }
+            if !blocking {
+                // SAFETY: the event was set to be signalled at `value`.
+                unsafe { WaitForSingleObject(event, INFINITE) };
+            }
+            Ok(())
+        };
+        // G.main always, as today when there is no compute queue (the
+        // pre-check is only for C.main).
+        wait_one(&self.fence, !blocking)?;
+        if let Some(c) = &self.compute {
+            wait_one(&c.fence, false)?;
+        }
+        Ok(())
+    }
+
+    /// Runs a plan from `segments::plan` over `lists`. Exec records
+    /// last_work[on] = seq.
+    ///
+    /// # Safety
+    ///
+    /// `lists` are closed command lists of this host, and every fence the
+    /// plan names is the host's own.
+    unsafe fn send(
+        &self,
+        lists: &[Option<ID3D12CommandList>],
+        ops: &[Op],
+        seq: u64,
+    ) -> windows::core::Result<()> {
+        for op in ops {
+            match *op {
+                Op::Exec { on, from, to } => {
+                    // SAFETY: closed lists, and the gather runs in order.
+                    unsafe { self.queue_of(on).ExecuteCommandLists(&lists[from..to]) };
+                    if let Some(c) = &self.compute {
+                        c.last_work[on.index()].store(seq, Ordering::Relaxed);
+                    }
+                }
+                Op::Wait { on, fence, value } => {
+                    // SAFETY: the host's own fences.
+                    unsafe { self.queue_of(on).Wait(self.fence_of(fence), value)? };
+                }
+                Op::Signal { on, fence, value } => {
+                    // SAFETY: the host's own fences.
+                    unsafe { self.queue_of(on).Signal(self.fence_of(fence), value)? };
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The arguments of a plan that are the host's: (compute exists, serial
+    /// last_work).
+    fn plan_side(&self) -> (bool, Option<[u64; 2]>) {
+        match &self.compute {
+            Some(c) => (
+                true,
+                c.serial.then(|| {
+                    [
+                        c.last_work[0].load(Ordering::Relaxed),
+                        c.last_work[1].load(Ordering::Relaxed),
+                    ]
+                }),
+            ),
+            None => (false, None),
+        }
+    }
+
+    /// Plans this submission and sends it, holding the handoff values' lock.
+    fn plan_and_send(
+        &self,
+        lists: &[Option<ID3D12CommandList>],
+        kinds: &[Q],
+        cuts: &[usize],
+        gfx_ahead: bool,
+        cross: Option<(Q, u64)>,
+        seq: u64,
+    ) -> windows::core::Result<()> {
+        let (compute, serial) = self.plan_side();
+        let p = segments::Plan {
+            kinds,
+            cuts,
+            gfx_ahead,
+            cross,
+            serial,
+            seq,
+            compute,
+        };
+        let ops = match &self.compute {
+            Some(c) => segments::plan(
+                &p,
+                &mut c
+                    .handoff_values
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()),
+            ),
+            None => segments::plan(&p, &mut [0; 2]),
+        };
+        // SAFETY: the caller's lists are closed, and the fences are ours.
+        unsafe { self.send(lists, &ops, seq) }
+    }
+
     /// The card's clock ([`CARD_CLOCK_US`]), made at the first send.
     fn card_clock(&self) -> Option<&'static CardClock> {
         static CLOCK: OnceLock<Option<CardClock>> = OnceLock::new();
@@ -4014,8 +4223,14 @@ impl Host {
             )
         };
         let queue = self.queue.as_raw();
+        let compute = self.compute.as_ref().map(|c| c.queue.as_raw());
         unsafe {
             if lock(interop, queue).is_ok() {
+                let _ = unlock(interop, queue);
+            }
+            if let Some(queue) = compute
+                && lock(interop, queue).is_ok()
+            {
                 let _ = unlock(interop, queue);
             }
             release(interop);
@@ -4203,7 +4418,9 @@ impl Host {
         #[cfg(feature = "diagnostics")]
         let stamp = stamps::take();
         #[cfg(feature = "diagnostics")]
-        if let Some((ahead, behind)) = stamp.and_then(stamps::lists) {
+        if let Some((ahead, behind)) = stamp.and_then(stamps::lists)
+            && !compute_queue_on()
+        {
             lists.insert(0, Some(ahead));
             lists.push(Some(behind));
             firsts.iter_mut().for_each(|first| *first += 1);
@@ -4214,7 +4431,9 @@ impl Host {
         if late {
             *submitted += 1;
             #[cfg(feature = "diagnostics")]
-            if let Some([front, behind]) = self.span_lists([feed_begin, feed_steps, feed_finish]) {
+            if let Some([front, behind]) = self.span_lists([feed_begin, feed_steps, feed_finish])
+                && !compute_queue_on()
+            {
                 lists.insert(0, Some(front));
                 lists.push(Some(behind));
                 firsts.iter_mut().for_each(|first| *first += 1);
@@ -4223,24 +4442,18 @@ impl Host {
                 .iter()
                 .filter_map(|&n| firsts.get(n).copied())
                 .collect();
-            // SAFETY: closed lists; the fence is ours.
-            let signalled = unsafe {
-                image_fence::sending(*submitted);
-                let mut from = 0;
-                for to in cuts.into_iter().chain([lists.len()]) {
-                    self.queue.ExecuteCommandLists(&lists[from..to]);
-                    from = to;
-                }
-                self.queue.Signal(&self.fence, *submitted)
-            };
+            // F2-1: every list on the graphics queue (F2-2 routes the title's compute lists).
+            let kinds = vec![Q::Gfx; lists.len()];
+            image_fence::sending(*submitted);
+            // SAFETY: closed lists; the fences are ours.
+            let signalled =
+                self.plan_and_send(&lists, &kinds, &cuts, card.is_some(), None, *submitted);
             #[cfg(feature = "diagnostics")]
             spans::sent();
             #[cfg(feature = "diagnostics")]
             crate::timeline::sent(sending, *submitted, stamp);
             self.card_sent();
-            preludes_sent(pooled, *submitted, unsafe {
-                self.fence.GetCompletedValue()
-            });
+            preludes_sent(pooled, *submitted, self.completed());
             stage.next("submit: noting what is in the air");
             if let Err(e) = signalled {
                 fail(format_args!(
@@ -4280,33 +4493,30 @@ impl Host {
         submitting(2, runs.len());
         *submitted += 1;
         let sent_at = crate::clock::Instant::now();
-        // SAFETY: closed lists; the fence and event are ours.
-        unsafe {
-            image_fence::sending(*submitted);
-            self.queue.ExecuteCommandLists(&lists);
-            self.card_sent();
-            let waited = self
-                .queue
-                .Signal(&self.fence, *submitted)
-                .and_then(|()| self.fence.SetEventOnCompletion(*submitted, self.event));
-            #[cfg(feature = "diagnostics")]
-            crate::timeline::sent(sending, *submitted, stamp);
-            match waited {
-                Ok(()) => {
-                    working(false);
-                    #[cfg(feature = "diagnostics")]
-                    let _card = crate::timeline::card_wait(Some(*submitted));
-                    WaitForSingleObject(self.event, INFINITE);
-                    stood(sent_at);
-                    working(true);
+        image_fence::sending(*submitted);
+        // (The synchronous path only carries our own DIRECT lists.)
+        let kinds = vec![Q::Gfx; lists.len()];
+        debug_assert!(kinds.iter().all(|&k| k == Q::Gfx));
+        let sent_ok = self.plan_and_send(&lists, &kinds, &[], false, None, *submitted);
+        self.card_sent();
+        #[cfg(feature = "diagnostics")]
+        crate::timeline::sent(sending, *submitted, stamp);
+        match sent_ok {
+            Ok(()) => {
+                working(false);
+                #[cfg(feature = "diagnostics")]
+                let _card = crate::timeline::card_wait(Some(*submitted));
+                let w = self.wait_all(*submitted, self.event);
+                stood(sent_at);
+                working(true);
+                if let Err(e) = w {
+                    tracing::warn!(error = %e, "host submission not waited for");
                 }
-                Err(e) => tracing::warn!(error = %e, "host submission not waited for"),
             }
+            Err(e) => tracing::warn!(error = %e, "host submission not waited for"),
         }
         let _ = &firsts;
-        preludes_sent(pooled, *submitted, unsafe {
-            self.fence.GetCompletedValue()
-        });
+        preludes_sent(pooled, *submitted, self.completed());
         placed_landed(this_submission);
         FINISHED.store(this_submission, Ordering::Release);
         bury(this_submission);

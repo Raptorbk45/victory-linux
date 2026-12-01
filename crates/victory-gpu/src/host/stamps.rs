@@ -196,6 +196,7 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::segments::Q;
 
     /// What goes ahead of and behind a submission says when it ran, by the
     /// PC's own counter.
@@ -212,16 +213,10 @@ mod tests {
         {
             let mut submitted = host.submitted.lock().unwrap_or_else(|e| e.into_inner());
             *submitted += 1;
-            // SAFETY: closed lists; the fence and event are the host's, under
-            // its lock.
-            unsafe {
-                host.queue.ExecuteCommandLists(&[Some(ahead), Some(behind)]);
-                host.queue.Signal(&host.fence, *submitted).unwrap();
-                host.fence
-                    .SetEventOnCompletion(*submitted, host.event)
-                    .unwrap();
-                WaitForSingleObject(host.event, INFINITE);
-            }
+            let lists = [Some(ahead), Some(behind)];
+            host.plan_and_send(&lists, &[Q::Gfx; 2], &[], false, None, *submitted)
+                .unwrap();
+            host.wait_all(*submitted, host.event).unwrap();
         }
         let done = crate::timeline::ticks();
         let times = times(6);

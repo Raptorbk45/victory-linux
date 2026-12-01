@@ -21,7 +21,7 @@ pub(super) fn sending(value: u64) {
 }
 
 fn done(host: &super::Host) -> u64 {
-    let value = unsafe { host.fence.GetCompletedValue() };
+    let value = host.completed();
     if value == u64::MAX {
         super::fail(format_args!("device removed at image publication"));
     }
@@ -82,7 +82,7 @@ pub(crate) fn before(texture: &ID3D12Resource) {
         return;
     };
     let at = std::time::Instant::now();
-    if let Err(e) = unsafe { host.fence.SetEventOnCompletion(cut, HANDLE::default()) } {
+    if let Err(e) = host.wait_all(cut, HANDLE::default()) {
         super::fail(format_args!("could not wait for image publication: {e}"));
     }
     if done(host) < cut {

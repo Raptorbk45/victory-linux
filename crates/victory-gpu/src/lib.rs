@@ -92,6 +92,7 @@ pub mod shader_cache;
 #[cfg(windows)]
 mod shadow;
 pub(crate) mod queuestats;
+pub(crate) mod segments;
 pub(crate) mod signature;
 mod switch;
 #[cfg(windows)]
