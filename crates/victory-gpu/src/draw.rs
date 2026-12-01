@@ -27,6 +27,126 @@ use crate::pipeline::host::HostPipeline;
 #[cfg(feature = "diagnostics")]
 mod tiled;
 
+/// Sub-phases of the hot calls ([`State::execute_indirect`],
+/// [`State::dispatch_now`], [`State::bind`]), timed per thread.
+#[cfg(feature = "diagnostics")]
+pub(crate) mod sub {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    pub(crate) const N: usize = 19;
+    pub(crate) const EI_PRE: usize = 0;
+    pub(crate) const EI_FIND: usize = 1;
+    pub(crate) const EI_CLAMP: usize = 2;
+    pub(crate) const EI_PREP: usize = 3;
+    pub(crate) const EI_DIAG: usize = 4;
+    pub(crate) const EI_CALL: usize = 5;
+    pub(crate) const EI_POST: usize = 6;
+    pub(crate) const DP_PRE: usize = 7;
+    pub(crate) const DP_BIND: usize = 8;
+    pub(crate) const DP_DIAG: usize = 9;
+    pub(crate) const DP_CALL: usize = 10;
+    pub(crate) const DP_POST: usize = 11;
+    pub(crate) const BI_EARLY: usize = 12;
+    pub(crate) const BI_HEAPS: usize = 13;
+    pub(crate) const BI_ROOT: usize = 14;
+    pub(crate) const BI_TABLES: usize = 15;
+    pub(crate) const BI_MEMORY: usize = 16;
+    pub(crate) const BI_USER: usize = 17;
+    pub(crate) const BI_VIEWS: usize = 18;
+
+    pub(crate) const NAMES: [&str; N] = [
+        "indirect: checks + host pipeline",
+        "indirect: kind match + shadow::find + signature + in_place",
+        "indirect: batch/window/clamp",
+        "indirect: prepare/bind",
+        "indirect: diag-only block",
+        "indirect: ExecuteIndirect call",
+        "indirect: after (drew/after_dispatch)",
+        "dispatch: checks + host pipeline",
+        "dispatch: bind + planes_due",
+        "dispatch: diag-only block",
+        "dispatch: Dispatch call",
+        "dispatch: after (diag follow + buffers_written + after_dispatch)",
+        "bind: early_textures + heap_textures",
+        "bind: heaps",
+        "bind: root signature + pipeline",
+        "bind: record_tables (all stages)",
+        "bind: memory_ready (all stages)",
+        "bind: user_data (all stages)",
+        "bind: root views (all stages)",
+    ];
+
+    thread_local! {
+        /// Nanoseconds, calls of each phase on this thread.
+        static LOCAL: std::cell::Cell<[[u64; 2]; N]> =
+            const { std::cell::Cell::new([[0; 2]; N]) };
+    }
+
+    static TOTAL: [[AtomicU64; 2]; N] = [const { [const { AtomicU64::new(0) }; 2] }; N];
+
+    /// Times the phases of one call, each from the last mark.
+    pub(crate) struct Lap {
+        t: crate::clock::Instant,
+    }
+
+    impl Lap {
+        #[inline]
+        pub(crate) fn new() -> Self {
+            Self {
+                t: crate::clock::Instant::now(),
+            }
+        }
+
+        #[inline]
+        pub(crate) fn mark(&mut self, phase: usize) {
+            let now = crate::clock::Instant::now();
+            let ns = now.duration_since(self.t).as_nanos() as u64;
+            LOCAL.with(|l| {
+                let mut a = l.get();
+                a[phase][0] += ns;
+                a[phase][1] += 1;
+                l.set(a);
+            });
+            self.t = now;
+        }
+
+        #[inline]
+        pub(crate) fn reset(&mut self) {
+            self.t = crate::clock::Instant::now();
+        }
+    }
+
+    /// Adds this thread's counts to [`TOTAL`] and starts over.
+    pub(crate) fn flush() {
+        let local = LOCAL.with(|l| l.replace([[0; 2]; N]));
+        for (phase, row) in local.iter().enumerate() {
+            if row[1] != 0 {
+                TOTAL[phase][0].fetch_add(row[0], Ordering::Relaxed);
+                TOTAL[phase][1].fetch_add(row[1], Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// One line per phase seen since the last call.
+    pub(crate) fn line(frames: f64) {
+        tracing::info!(
+            "thin sub: bind phases are INSIDE 'indirect: prepare/bind' and 'dispatch: bind + planes_due'/draw prepare; the diag-only blocks and with_state's copystat are instrumentation cost, not release cost"
+        );
+        for (phase, name) in NAMES.iter().enumerate() {
+            let ns = TOTAL[phase][0].swap(0, Ordering::Relaxed);
+            let calls = TOTAL[phase][1].swap(0, Ordering::Relaxed);
+            if calls != 0 {
+                let calls_per = calls as f64 / frames;
+                let ms = ns as f64 / frames / 1e6;
+                let ns_per = ns as f64 / calls as f64;
+                tracing::info!(
+                    "thin sub {name}: {calls_per:.0} calls/frame, {ms:.2} ms/frame, {ns_per:.0} ns/call"
+                );
+            }
+        }
+    }
+}
+
 /// Shader interface metadata shared by every pipeline variant and draw.
 pub(crate) struct TablePlan {
     groups: Vec<TableGroup>,
@@ -1739,6 +1859,8 @@ impl State {
     /// could not be given a view.
     pub(crate) fn bind(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
         #[cfg(feature = "diagnostics")]
+        let mut lap = sub::Lap::new();
+        #[cfg(feature = "diagnostics")]
         if crate::gpuvm::on() {
             list.gpuvm
                 .lock()
@@ -1759,6 +1881,8 @@ impl State {
                 self.heap_textures(list, canon.heap(), canon.host);
             }
         }
+        #[cfg(feature = "diagnostics")]
+        lap.mark(sub::BI_EARLY);
         // Heaps first: a root signature with directly indexed heaps must be set
         // after them, with both a view heap and a sampler heap bound.
         if self.host_heaps != self.heaps {
@@ -1787,6 +1911,8 @@ impl State {
             self.host_heaps = self.heaps;
             self.host_roots = [0; 2];
         }
+        #[cfg(feature = "diagnostics")]
+        lap.mark(sub::BI_HEAPS);
         // The depth target a draw only tests, for the views of it that the
         // draw's shaders read (`readable`).
         let tested = if !compute && self.depth_state == DEPTH_READ {
@@ -1816,11 +1942,17 @@ impl State {
             // The title may release the pipeline before it submits the list.
             list.bind_pipeline(&p.name, &p.pso, &p.root);
         }
+        #[cfg(feature = "diagnostics")]
+        lap.mark(sub::BI_ROOT);
         for stage in &p.stages {
             let t = stage.translated();
             STORES.set(t.stores);
             WRITE_PAGES.set(stage.page_param.is_some());
+            #[cfg(feature = "diagnostics")]
+            lap.reset();
             let made = self.record_tables(list, canon, &t.tables, compute);
+            #[cfg(feature = "diagnostics")]
+            lap.mark(sub::BI_TABLES);
             WRITE_PAGES.set(false);
             #[cfg(feature = "diagnostics")]
             {
@@ -1855,6 +1987,8 @@ impl State {
             // copied back into title memory afterwards.
             let writes = (t.stores) && !crate::pipeline::builder_quarantined(self.pipeline as This);
             // Title memory by address: what the shader finds it by.
+            #[cfg(feature = "diagnostics")]
+            lap.reset();
             let memory = if t
                 .host
                 .root_srvs
@@ -1884,6 +2018,10 @@ impl State {
             } else {
                 None
             };
+            #[cfg(feature = "diagnostics")]
+            lap.mark(sub::BI_MEMORY);
+            #[cfg(feature = "diagnostics")]
+            lap.reset();
             if let Some((param, dwords)) = stage.user_data {
                 let mut scratch = std::mem::take(&mut self.user_scratch);
                 scratch.clear();
@@ -1951,6 +2089,10 @@ impl State {
                 }
                 self.user_scratch = scratch;
             }
+            #[cfg(feature = "diagnostics")]
+            lap.mark(sub::BI_USER);
+            #[cfg(feature = "diagnostics")]
+            lap.reset();
             for (views, srv) in [(&stage.root_cbvs, false), (&stage.root_srvs, true)] {
                 for &(slot, param) in views {
                     if srv && slot == victory_shader::emit::SLOT_MEMORY {
@@ -2069,6 +2211,8 @@ impl State {
                 self.root_writes(list, t, compute);
             }
         }
+        #[cfg(feature = "diagnostics")]
+        lap.mark(sub::BI_VIEWS);
         // Depth textures it writes through unordered access: their colour
         // twins hold what they lack from here on.
         list.twins_written();
@@ -4012,6 +4156,8 @@ impl State {
     }
 
     fn dispatch_now(&mut self, list: &HostList, x: u32, y: u32, z: u32, flags: u32) {
+        #[cfg(feature = "diagnostics")]
+        let mut lap = sub::Lap::new();
         // It may write the arguments a window holds clamped.
         self.window = None;
         #[cfg(feature = "diagnostics")]
@@ -4050,10 +4196,14 @@ impl State {
             return;
         }
         #[cfg(feature = "diagnostics")]
+        lap.mark(sub::DP_PRE);
+        #[cfg(feature = "diagnostics")]
         let binding = crate::clock::Instant::now();
         let bound = self.bind(list, p, true) && (!self.planes_due(list) || self.bind(list, p, true));
         #[cfg(feature = "diagnostics")]
         BURST_PARTS[0].fetch_add(binding.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        #[cfg(feature = "diagnostics")]
+        lap.mark(sub::DP_BIND);
         if !bound {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             // A stage of the structure builder that cannot be bound is a
@@ -4110,7 +4260,11 @@ impl State {
         let _sample = crate::host::rtstamps::sample(|| &list.list, "game: compute");
         #[cfg(feature = "diagnostics")]
         self.tiled(list, p, true, false, None);
+        #[cfg(feature = "diagnostics")]
+        lap.mark(sub::DP_DIAG);
         unsafe { list.list.Dispatch(x, y, z) };
+        #[cfg(feature = "diagnostics")]
+        lap.mark(sub::DP_CALL);
         #[cfg(feature = "diagnostics")]
         drop(_sample);
         #[cfg(feature = "diagnostics")]
@@ -4132,6 +4286,8 @@ impl State {
         self.buffers_written();
         DISPATCHED.fetch_add(1, Ordering::Relaxed);
         self.after_dispatch(list, p);
+        #[cfg(feature = "diagnostics")]
+        lap.mark(sub::DP_POST);
     }
 
     fn after_dispatch(&mut self, list: &HostList, p: &HostPipeline) {
@@ -5243,6 +5399,8 @@ impl State {
         arguments: u64,
         count: Option<u64>,
     ) -> bool {
+        #[cfg(feature = "diagnostics")]
+        let mut lap = sub::Lap::new();
         // Skip before the argument clamp can mutate the indirect buffer.
         #[cfg(feature = "diagnostics")]
         if crate::pipeline::is_skipped(self.pipeline as This) {
@@ -5275,6 +5433,8 @@ impl State {
             crate::pipeline::note_drop(self.pipeline as This);
             return false;
         };
+        #[cfg(feature = "diagnostics")]
+        lap.mark(sub::EI_PRE);
         // Indirect rectangles (the title's tiled lighting, 256
         // indirect draws a frame, makes their corners from the vertex
         // number) are completed by the pipeline's geometry stage: the
@@ -5334,6 +5494,8 @@ impl State {
         if in_place {
             in_place_indirect(arguments, kind);
         }
+        #[cfg(feature = "diagnostics")]
+        lap.mark(sub::EI_FIND);
         let ordered = in_place;
         // Alone: no batch at all. Else a batch that a shader writing buffers
         // was recorded after is not used: a new one is opened here, after it.
@@ -5452,6 +5614,8 @@ impl State {
                 (bounded, 0)
             }
         };
+        #[cfg(feature = "diagnostics")]
+        lap.mark(sub::EI_CLAMP);
         let ran = match kind {
             DRAW | INDEXED => self.prepare(list, kind == INDEXED),
             MESH => self.prepare_for(list, false, true),
@@ -5460,6 +5624,8 @@ impl State {
             }
             _ => false,
         };
+        #[cfg(feature = "diagnostics")]
+        lap.mark(sub::EI_PREP);
         if !ran {
             why("prepare failed");
             return false;
@@ -5502,6 +5668,8 @@ impl State {
             kind == INDEXED,
             Some((kind, stride, max, arguments, count)),
         );
+        #[cfg(feature = "diagnostics")]
+        lap.mark(sub::EI_DIAG);
         unsafe {
             list.list.ExecuteIndirect(
                 &signature,
@@ -5512,6 +5680,8 @@ impl State {
                 counter.as_ref().map_or(0, |(s, at)| s.offset(*at)),
             )
         };
+        #[cfg(feature = "diagnostics")]
+        lap.mark(sub::EI_CALL);
         #[cfg(feature = "diagnostics")]
         drop(_sample);
         #[cfg(feature = "diagnostics")]
@@ -5540,6 +5710,8 @@ impl State {
         } else {
             DRAWN.fetch_add(1, Ordering::Relaxed);
         }
+        #[cfg(feature = "diagnostics")]
+        lap.mark(sub::EI_POST);
         true
     }
 }
