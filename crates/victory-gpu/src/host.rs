@@ -3364,11 +3364,15 @@ fn late_line(frames: f64) {
             .map(|r| r.swap(0, Ordering::Relaxed) as f64 / frames)
             .collect();
         tracing::info!(
-            "title buffer copies at their place in the lists, per frame: {:.1} of {:.1} KB, {:.1} of them out of what shaders wrote; {:.2} copies into textures out of what shaders wrote",
+            "title buffer copies at their place in the lists, per frame: {:.1} of {:.1} KB, {:.1} of them out of what shaders wrote; {:.2} copies into textures out of what shaders wrote; waits around them: {:.1} whole, narrow {:.1} before, {:.1} between, {:.1} after (VICTORY_COPY_WAIT)",
             t[0],
             t[1] / 1024.0,
             t[2],
             t[3],
+            t[4],
+            t[5],
+            t[6],
+            t[7],
         );
     }
     if let Some(line) = crate::um::line() {

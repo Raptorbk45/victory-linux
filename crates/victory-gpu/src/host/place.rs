@@ -40,9 +40,11 @@ use crate::shadow::Shadow;
 const MOST: usize = 8 << 20;
 
 /// Since the last frame-rate line: copies at their place, their bytes, those
-/// out of a host copy, and texture copies out of one.
-pub(super) static STATS: [std::sync::atomic::AtomicU64; 4] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+/// out of a host copy, and texture copies out of one; then the waits around
+/// them: whole ones, and narrow ones before, between and after a copy
+/// ([`narrow`]).
+pub(super) static STATS: [std::sync::atomic::AtomicU64; 8] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 8];
 
 /// What the CPU does at submission for a copy at its place in a list.
 pub(super) struct Placed {
@@ -154,11 +156,86 @@ pub(super) fn read_by(runs: &[&HostList], written: &[(usize, usize)]) -> bool {
 pub(super) static READERS: [std::sync::atomic::AtomicU64; 5] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 5];
 
+/// Where a wait stands around a copy at its place.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Side {
+    /// Before the copy: what shaders and copies did to its bytes is done.
+    Before,
+    /// Between a copy into the bytes between and the copy out of them.
+    Between,
+    /// After the copy: what reads or writes its destination next waits.
+    After,
+}
+
+/// `VICTORY_COPY_WAIT=narrow`: the waits around copies at their place name
+/// the stages and accesses of buffers only, not everything (no render target
+/// or depth flush). Any other value, or none: everything, as before.
+fn narrow() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("VICTORY_COPY_WAIT").is_ok_and(|v| v == "narrow");
+        tracing::info!(narrow = on, "copy waits at their place (VICTORY_COPY_WAIT)");
+        on
+    })
+}
+
+/// The narrow wait on `side` of a copy at its place, in a compute list or
+/// not (graphics stages and accesses are left out of compute lists).
+fn narrow_wait(side: Side, compute: bool) -> D3D12_GLOBAL_BARRIER {
+    let shaders = match compute {
+        true => D3D12_BARRIER_SYNC_COMPUTE_SHADING.0 | D3D12_BARRIER_SYNC_EXECUTE_INDIRECT.0,
+        false => {
+            D3D12_BARRIER_SYNC_ALL_SHADING.0
+                | D3D12_BARRIER_SYNC_EXECUTE_INDIRECT.0
+                | D3D12_BARRIER_SYNC_INDEX_INPUT.0
+        }
+    };
+    let input = match compute {
+        true => 0,
+        false => D3D12_BARRIER_ACCESS_VERTEX_BUFFER.0 | D3D12_BARRIER_ACCESS_INDEX_BUFFER.0,
+    };
+    let copy = D3D12_BARRIER_SYNC_COPY.0;
+    let (sync_before, sync_after, access_before, access_after) = match side {
+        Side::Before => (
+            shaders | copy,
+            copy,
+            D3D12_BARRIER_ACCESS_UNORDERED_ACCESS.0,
+            D3D12_BARRIER_ACCESS_COPY_SOURCE.0 | D3D12_BARRIER_ACCESS_COPY_DEST.0,
+        ),
+        Side::Between => (
+            copy,
+            copy,
+            D3D12_BARRIER_ACCESS_COPY_DEST.0,
+            D3D12_BARRIER_ACCESS_COPY_SOURCE.0 | D3D12_BARRIER_ACCESS_COPY_DEST.0,
+        ),
+        Side::After => (
+            copy,
+            shaders | copy,
+            D3D12_BARRIER_ACCESS_COPY_DEST.0,
+            D3D12_BARRIER_ACCESS_UNORDERED_ACCESS.0
+                | D3D12_BARRIER_ACCESS_SHADER_RESOURCE.0
+                | D3D12_BARRIER_ACCESS_CONSTANT_BUFFER.0
+                | D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT.0
+                | D3D12_BARRIER_ACCESS_COPY_SOURCE.0
+                | D3D12_BARRIER_ACCESS_COPY_DEST.0
+                | input,
+        ),
+    };
+    D3D12_GLOBAL_BARRIER {
+        SyncBefore: D3D12_BARRIER_SYNC(sync_before),
+        SyncAfter: D3D12_BARRIER_SYNC(sync_after),
+        AccessBefore: D3D12_BARRIER_ACCESS(access_before),
+        AccessAfter: D3D12_BARRIER_ACCESS(access_after),
+    }
+}
+
 /// Everything recorded so far is done, and seen, before what follows.
+///
+/// With [`narrow`], on enhanced barriers: only what `side` needs ([`narrow_wait`]).
 ///
 /// # Safety
 /// An open list.
-unsafe fn wait_for_all(host: &Host, list: &ID3D12GraphicsCommandList) {
+unsafe fn wait_for_all(host: &Host, list: &ID3D12GraphicsCommandList, side: Side) {
     static ENHANCED: OnceLock<bool> = OnceLock::new();
     let enhanced = *ENHANCED.get_or_init(|| {
         let mut o = D3D12_FEATURE_DATA_D3D12_OPTIONS12::default();
@@ -175,11 +252,21 @@ unsafe fn wait_for_all(host: &Host, list: &ID3D12GraphicsCommandList) {
     // SAFETY: the caller's.
     unsafe {
         if enhanced && let Ok(list) = list.cast::<ID3D12GraphicsCommandList7>() {
-            let all = [D3D12_GLOBAL_BARRIER {
-                SyncBefore: D3D12_BARRIER_SYNC_ALL,
-                SyncAfter: D3D12_BARRIER_SYNC_ALL,
-                AccessBefore: D3D12_BARRIER_ACCESS_COMMON,
-                AccessAfter: D3D12_BARRIER_ACCESS_COMMON,
+            let all = [match narrow() {
+                true => {
+                    let compute = list.GetType() == D3D12_COMMAND_LIST_TYPE_COMPUTE;
+                    STATS[5 + side as usize].fetch_add(1, Ordering::Relaxed);
+                    narrow_wait(side, compute)
+                }
+                false => {
+                    STATS[4].fetch_add(1, Ordering::Relaxed);
+                    D3D12_GLOBAL_BARRIER {
+                        SyncBefore: D3D12_BARRIER_SYNC_ALL,
+                        SyncAfter: D3D12_BARRIER_SYNC_ALL,
+                        AccessBefore: D3D12_BARRIER_ACCESS_COMMON,
+                        AccessAfter: D3D12_BARRIER_ACCESS_COMMON,
+                    }
+                }
             }];
             list.Barrier(&[D3D12_BARRIER_GROUP {
                 Type: D3D12_BARRIER_TYPE_GLOBAL,
@@ -209,6 +296,7 @@ unsafe fn wait_for_all(host: &Host, list: &ID3D12GraphicsCommandList) {
                 }),
             },
         };
+        STATS[4].fetch_add(1, Ordering::Relaxed);
         list.ResourceBarrier(&[alias, uav]);
     }
 }
@@ -254,7 +342,7 @@ impl HostList {
         }
         // SAFETY (both): an open list; live buffers (the list holds the
         // copies and its scratch memory), ranges inside them.
-        unsafe { wait_for_all(host, &self.list) };
+        unsafe { wait_for_all(host, &self.list, Side::Before) };
         match (&own, &scratch) {
             (Some(from), _) => {
                 if !from.in_place() {
@@ -273,7 +361,7 @@ impl HostList {
                             D3D12_RESOURCE_STATE_COPY_DEST,
                             D3D12_RESOURCE_STATE_COPY_SOURCE,
                         )]);
-                        wait_for_all(host, &self.list);
+                        wait_for_all(host, &self.list, Side::Between);
                         self.list
                             .CopyBufferRegion(&to.buffer, at, &between, 0, len as u64);
                     }
@@ -291,7 +379,7 @@ impl HostList {
             },
             (None, None) => return false,
         }
-        unsafe { wait_for_all(host, &self.list) };
+        unsafe { wait_for_all(host, &self.list, Side::After) };
         STATS[0].fetch_add(1, Ordering::Relaxed);
         STATS[1].fetch_add(len as u64, Ordering::Relaxed);
         to.gpu_writes(self, dst as u64, len as u64);
@@ -324,7 +412,7 @@ impl HostList {
         STATS[3].fetch_add(1, Ordering::Relaxed);
         // SAFETY: an open list; live buffers, ranges inside them.
         unsafe {
-            wait_for_all(host, &self.list);
+            wait_for_all(host, &self.list, Side::Before);
             self.list.CopyBufferRegion(
                 &between,
                 0,
@@ -337,7 +425,7 @@ impl HostList {
                 D3D12_RESOURCE_STATE_COPY_DEST,
                 D3D12_RESOURCE_STATE_COPY_SOURCE,
             )]);
-            wait_for_all(host, &self.list);
+            wait_for_all(host, &self.list, Side::Between);
         }
         Some(between)
     }
@@ -353,6 +441,65 @@ impl HostList {
 
 #[cfg(test)]
 mod tests {
+    /// The narrow waits name no render target, depth, draw or "all" scope
+    /// (what makes the card flush its colour and depth caches), the wait
+    /// before a copy makes no copy's writes available (that also flushes
+    /// them), and compute lists get no graphics stage or access.
+    #[test]
+    fn narrow_waits_leave_render_targets_alone() {
+        use super::*;
+        let banned_sync = D3D12_BARRIER_SYNC_ALL.0
+            | D3D12_BARRIER_SYNC_DRAW.0
+            | D3D12_BARRIER_SYNC_RENDER_TARGET.0
+            | D3D12_BARRIER_SYNC_DEPTH_STENCIL.0;
+        let banned_access = D3D12_BARRIER_ACCESS_RENDER_TARGET.0
+            | D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ.0
+            | D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE.0
+            | D3D12_BARRIER_ACCESS_NO_ACCESS.0;
+        let graphics_sync = D3D12_BARRIER_SYNC_ALL_SHADING.0
+            | D3D12_BARRIER_SYNC_INDEX_INPUT.0
+            | D3D12_BARRIER_SYNC_VERTEX_SHADING.0
+            | D3D12_BARRIER_SYNC_PIXEL_SHADING.0;
+        let graphics_access =
+            D3D12_BARRIER_ACCESS_VERTEX_BUFFER.0 | D3D12_BARRIER_ACCESS_INDEX_BUFFER.0;
+        for side in [Side::Before, Side::Between, Side::After] {
+            for compute in [false, true] {
+                let w = narrow_wait(side, compute);
+                for sync in [w.SyncBefore.0, w.SyncAfter.0] {
+                    assert_eq!(sync & banned_sync, 0, "{side:?} {compute}");
+                    assert_ne!(sync, 0, "{side:?} {compute}");
+                    if compute {
+                        assert_eq!(sync & graphics_sync, 0, "{side:?}");
+                    }
+                }
+                for access in [w.AccessBefore.0, w.AccessAfter.0] {
+                    assert_ne!(access, D3D12_BARRIER_ACCESS_COMMON.0, "{side:?} {compute}");
+                    assert_eq!(access & banned_access, 0, "{side:?} {compute}");
+                    if compute {
+                        assert_eq!(access & graphics_access, 0, "{side:?}");
+                    }
+                }
+                assert_ne!(w.SyncBefore.0 & D3D12_BARRIER_SYNC_COPY.0, 0);
+                assert_ne!(w.SyncAfter.0 & D3D12_BARRIER_SYNC_COPY.0, 0);
+            }
+            if side == Side::Before {
+                let w = narrow_wait(side, false);
+                assert_eq!(w.AccessBefore.0 & D3D12_BARRIER_ACCESS_COPY_DEST.0, 0);
+                assert_ne!(w.SyncBefore.0 & D3D12_BARRIER_SYNC_ALL_SHADING.0, 0);
+                assert_ne!(w.SyncBefore.0 & D3D12_BARRIER_SYNC_EXECUTE_INDIRECT.0, 0);
+            }
+            if side == Side::After {
+                let w = narrow_wait(side, false);
+                assert_ne!(
+                    w.AccessAfter.0 & D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT.0,
+                    0
+                );
+                assert_ne!(w.AccessAfter.0 & D3D12_BARRIER_ACCESS_INDEX_BUFFER.0, 0);
+                assert_ne!(w.SyncAfter.0 & D3D12_BARRIER_SYNC_INDEX_INPUT.0, 0);
+            }
+        }
+    }
+
     /// What copies with two sides cost to make: buffers of 64 KiB on the card
     /// and in the PC's memory.
     #[test]
