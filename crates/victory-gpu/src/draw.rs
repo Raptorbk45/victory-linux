@@ -33,7 +33,7 @@ mod tiled;
 pub(crate) mod sub {
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    pub(crate) const N: usize = 29;
+    pub(crate) const N: usize = 30;
     pub(crate) const EI_PRE: usize = 0;
     pub(crate) const EI_FIND: usize = 1;
     pub(crate) const EI_CLAMP: usize = 2;
@@ -63,6 +63,7 @@ pub(crate) mod sub {
     pub(crate) const ET_PASS: usize = 26;
     pub(crate) const ET_SOURCES: usize = 27;
     pub(crate) const BI_FIRST: usize = 28;
+    pub(crate) const BI_USER_SKIP: usize = 29;
 
     pub(crate) const NAMES: [&str; N] = [
         "indirect: checks + host pipeline",
@@ -94,6 +95,7 @@ pub(crate) mod sub {
         "early_textures: bake heap_textures pass",
         "early_textures: bring_bake_sources",
         "bind: first-draw-of-frame heap_textures",
+        "bind: user_data Set*Root32BitConstants skipped (calls only, 0 ns)",
     ];
 
     thread_local! {
@@ -134,6 +136,16 @@ pub(crate) mod sub {
         pub(crate) fn reset(&mut self) {
             self.t = crate::clock::Instant::now();
         }
+    }
+
+    /// Counts a call of `phase` without time.
+    #[inline]
+    pub(crate) fn bump(phase: usize) {
+        LOCAL.with(|l| {
+            let mut a = l.get();
+            a[phase][1] += 1;
+            l.set(a);
+        });
     }
 
     /// Adds this thread's counts to [`TOTAL`] and starts over.
@@ -664,6 +676,10 @@ pub(crate) struct State {
     user: Vec<u32>,
     /// Room for the user data of a bind, reused across binds.
     user_scratch: Vec<u32>,
+    /// The root constants the host list holds, per kind of pipeline
+    /// (graphics, compute): root parameter and its dwords. Valid until the
+    /// root signature of that kind is set again (`host_roots`).
+    user_sent: [Vec<(u32, Vec<u32>)>; 2],
     /// The tables the last bind made afresh for a program the stand-in for
     /// the indirect light follows (`crate::ambient`): root parameter, bytes
     /// into the view heap.
@@ -1471,6 +1487,7 @@ impl State {
     pub(crate) fn external_compute(&mut self) {
         self.host_pipeline = 0;
         self.host_roots = [0; 2];
+        self.user_sent.iter_mut().for_each(Vec::clear);
         self.host_heaps = [usize::MAX; 2];
     }
 
@@ -1708,6 +1725,7 @@ impl State {
         self.settled = (u64::MAX, 0, 0);
         self.host_pipeline = 0;
         self.host_roots = [0; 2];
+        self.user_sent.iter_mut().for_each(Vec::clear);
         self.host_heaps = [0; 2];
         if self.topology_set {
             self.set_topology(list, self.topology);
@@ -2218,6 +2236,7 @@ impl State {
             unsafe { l.SetDescriptorHeaps(&heaps) };
             self.host_heaps = self.heaps;
             self.host_roots = [0; 2];
+            self.user_sent.iter_mut().for_each(Vec::clear);
         }
         #[cfg(feature = "diagnostics")]
         lap.mark(sub::BI_HEAPS);
@@ -2240,6 +2259,7 @@ impl State {
                 }
             }
             self.host_roots[usize::from(compute)] = root;
+            self.user_sent[usize::from(compute)].clear();
         }
         // By host object: a title pipeline released and another made at its
         // address is another host pipeline (the list keeps the old one).
@@ -2290,6 +2310,7 @@ impl State {
                     l.SetComputeRootSignature(&p.root);
                     l.SetPipelineState(&p.pso);
                 }
+                self.user_sent[1].clear();
             }
             // What the shader stores through root views and raw addresses is
             // copied back into title memory afterwards.
@@ -2404,12 +2425,28 @@ impl State {
                     self.user.clear();
                     self.user.extend_from_slice(values);
                 }
-                // SAFETY: an open list; `values` covers the parameter.
-                unsafe {
-                    if compute {
-                        l.SetComputeRoot32BitConstants(param, dwords, values.as_ptr().cast(), 0);
-                    } else {
-                        l.SetGraphicsRoot32BitConstants(param, dwords, values.as_ptr().cast(), 0);
+                let sent = &mut self.user_sent[usize::from(compute)];
+                let same = sent
+                    .iter()
+                    .any(|(p, v)| *p == param && v.as_slice() == &*values);
+                if same {
+                    #[cfg(feature = "diagnostics")]
+                    sub::bump(sub::BI_USER_SKIP);
+                } else {
+                    // SAFETY: an open list; `values` covers the parameter.
+                    unsafe {
+                        if compute {
+                            l.SetComputeRoot32BitConstants(param, dwords, values.as_ptr().cast(), 0);
+                        } else {
+                            l.SetGraphicsRoot32BitConstants(param, dwords, values.as_ptr().cast(), 0);
+                        }
+                    }
+                    match sent.iter_mut().find(|(p, _)| *p == param) {
+                        Some((_, v)) => {
+                            v.clear();
+                            v.extend_from_slice(values);
+                        }
+                        None => sent.push((param, values.to_vec())),
                     }
                 }
                 self.user_scratch = scratch;
@@ -4764,6 +4801,7 @@ impl State {
             }
             self.host_pipeline = 0;
             self.host_roots[1] = 0;
+            self.user_sent[1].clear();
         }
         if p.stages.first().is_some_and(|s| s.shader.probe.is_some()) {
             self.light_probe(list, p, true);
@@ -5054,6 +5092,7 @@ impl State {
         if done {
             self.host_pipeline = 0;
             self.host_roots[1] = 0;
+            self.user_sent[1].clear();
         }
     }
 
@@ -5840,6 +5879,7 @@ impl State {
             crate::indirect::open_batch(list, (id, &args.buffer), &argument_copies(args))?;
         self.host_pipeline = 0;
         self.host_roots[1] = 0;
+        self.user_sent[1].clear();
         let at = table.place(id, offset, kind)?;
         self.batch = Some(Batch {
             table,
@@ -6064,6 +6104,7 @@ impl State {
                 };
                 self.host_pipeline = 0;
                 self.host_roots[1] = 0;
+                self.user_sent[1].clear();
                 self.window = windowed.then(|| Window {
                     copy: args.id(),
                     kind,
