@@ -39,7 +39,7 @@ use windows::Win32::Graphics::Direct3D12::D3D12_VIEWPORT;
 
 /// Words after which a stream is handed to the translating threads.
 const CHUNK: usize = 1024;
-const THREADS: usize = 10;
+const THREADS: usize = 12;
 
 /// Whether list calls are only written down.
 pub(crate) fn on() -> bool {
