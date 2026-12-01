@@ -423,6 +423,8 @@ pub(crate) struct State {
     /// report of a removed device, `crate::host::indirects`).
     #[cfg(feature = "diagnostics")]
     user: Vec<u32>,
+    /// Room for the user data of a bind, reused across binds.
+    user_scratch: Vec<u32>,
     /// The tables the last bind made afresh for a program the stand-in for
     /// the indirect light follows (`crate::ambient`): root parameter, bytes
     /// into the view heap.
@@ -1883,16 +1885,10 @@ impl State {
                 None
             };
             if let Some((param, dwords)) = stage.user_data {
-                // (A root signature holds 64 dwords.)
-                let mut room = [0u32; 64];
-                let mut more = Vec::new();
-                let values: &mut [u32] = match room.get_mut(..dwords as usize) {
-                    Some(values) => values,
-                    None => {
-                        more.resize(dwords as usize, 0);
-                        &mut more
-                    }
-                };
+                let mut scratch = std::mem::take(&mut self.user_scratch);
+                scratch.clear();
+                scratch.resize(dwords as usize, 0);
+                let values: &mut [u32] = &mut scratch;
                 for u in &t.host.user_data {
                     if let RootType::Other(kind) = u.root {
                         use victory_shader::emit::USER_ROOT_ADDRESS;
@@ -1953,6 +1949,7 @@ impl State {
                         l.SetGraphicsRoot32BitConstants(param, dwords, values.as_ptr().cast(), 0);
                     }
                 }
+                self.user_scratch = scratch;
             }
             for (views, srv) in [(&stage.root_cbvs, false), (&stage.root_srvs, true)] {
                 for &(slot, param) in views {
