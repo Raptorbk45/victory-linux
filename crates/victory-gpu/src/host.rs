@@ -2383,8 +2383,12 @@ struct Deferred {
     filled:
         std::collections::HashMap<(usize, usize), u64, std::hash::BuildHasherDefault<AddressHash>>,
     /// Textures whose contents the list brings up to date.
-    textures: std::collections::HashSet<usize>,
-    texture_aliases: std::collections::HashMap<usize, usize>,
+    textures: std::collections::HashSet<usize, std::hash::BuildHasherDefault<AddressHash>>,
+    texture_aliases: std::collections::HashMap<
+        usize,
+        usize,
+        std::hash::BuildHasherDefault<AddressHash>,
+    >,
     /// Bottom-of-pipe writes, done once the list has run: address, what,
     /// bytes.
     writes: Vec<(usize, crate::queue::Written, usize)>,
