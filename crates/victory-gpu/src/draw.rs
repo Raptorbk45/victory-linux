@@ -1905,8 +1905,9 @@ impl State {
 
     /// [`State::bind_once`]. If binding made a compute list go on as a graphics
     /// list (F2-2 `HostList::need_graphics`: a render target or depth texture
-    /// changed state), what it set went to the compute part: everything is set
-    /// again on the graphics part.
+    /// changed state), `bind_once` stopped before any root argument (the
+    /// graphics part has no root signature yet): the title's state is set
+    /// again and everything is bound anew on the graphics part.
     pub(crate) fn bind(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
         let was = list.list.demoted();
         let bound = self.bind_once(list, p, compute);
@@ -1935,9 +1936,24 @@ impl State {
                 .unwrap_or_else(|e| e.into_inner())
                 .bind(self.pipeline, &p.name);
         }
+        // F2-2: a render target or depth texture this bind moves to another
+        // state makes a compute list go on as a graphics list (D2,
+        // `HostList::need_graphics`). The graphics part has no root signature
+        // yet: a root argument set on it now reaches vkd3d without one (a null
+        // read, run 2026-12-01 `serial`). Stop here; `bind` sets the title's
+        // state again and binds anew on the graphics part.
+        let was = list.list.demoted();
+        macro_rules! went_graphics {
+            () => {
+                !was && list.list.demoted()
+            };
+        }
         let l = &list.list;
         // Textures picked by index, before anything asks for them.
         self.early_textures(list, p, compute);
+        if went_graphics!() {
+            return false;
+        }
         if crate::host::walls_trace() {
             self.walls_census(p, compute);
         }
@@ -1954,6 +1970,9 @@ impl State {
                 #[cfg(feature = "diagnostics")]
                 first_lap.mark(sub::BI_FIRST);
             }
+        }
+        if went_graphics!() {
+            return false;
         }
         #[cfg(feature = "diagnostics")]
         lap.mark(sub::BI_EARLY);
@@ -2035,6 +2054,10 @@ impl State {
                 self.rec_trace(&stage.shader.hash, &t.tables, compute, canon);
                 self.rec_audit(&stage.shader.hash, &t.tables, compute);
             }
+            if went_graphics!() {
+                STORES.set(true);
+                return false;
+            }
             if let Some(param) = stage.page_param {
                 unsafe {
                     l.SetComputeRootUnorderedAccessView(param, list.write_page_target());
@@ -2059,6 +2082,9 @@ impl State {
                     l.SetPipelineState(&p.pso);
                 }
                 self.user_sent[1].clear();
+            }
+            if went_graphics!() {
+                return false;
             }
             // What the shader stores through root views and raw addresses is
             // copied back into title memory afterwards.
@@ -2095,6 +2121,9 @@ impl State {
             } else {
                 None
             };
+            if went_graphics!() {
+                return false;
+            }
             #[cfg(feature = "diagnostics")]
             lap.mark(sub::BI_MEMORY);
             #[cfg(feature = "diagnostics")]
@@ -2156,6 +2185,10 @@ impl State {
                     self.user.clear();
                     self.user.extend_from_slice(values);
                 }
+                if went_graphics!() {
+                    self.user_scratch = scratch;
+                    return false;
+                }
                 let sent = &mut self.user_sent[usize::from(compute)];
                 let same = sent
                     .iter()
@@ -2188,6 +2221,9 @@ impl State {
             lap.reset();
             for (views, srv) in [(&stage.root_cbvs, false), (&stage.root_srvs, true)] {
                 for &(slot, param) in views {
+                    if went_graphics!() {
+                        return false;
+                    }
                     if srv && slot == victory_shader::emit::SLOT_MEMORY {
                         // Ours: the directory of title memory by address.
                         if let Some(m) = &memory {
@@ -2268,6 +2304,9 @@ impl State {
                 }
             }
             for &(slot, param) in &stage.root_uavs {
+                if went_graphics!() {
+                    return false;
+                }
                 if Some(param) == stage.page_param {
                     continue;
                 }
@@ -2309,7 +2348,7 @@ impl State {
         // Depth textures it writes through unordered access: their colour
         // twins hold what they lack from here on.
         list.twins_written();
-        true
+        !went_graphics!()
     }
 
     fn view_heap(
