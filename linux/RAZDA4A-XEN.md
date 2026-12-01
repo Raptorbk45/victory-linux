@@ -421,3 +421,32 @@ no 5.014. Los ~5.014 EXECUTE_INDIRECT caen en el hit del batch (sin clamp). El c
 - El sub-profile del diag es la herramienta: el diag NO infla (1.5ms de 192ms).
 - Las optimizaciones del THIN son reales pero el fps está GPU-bound; para mover el fps hay que
   bajar el GPU (el render + los reads PCIe), no el CPU.
+
+## Experimento del ALU de shaders (2026-12-01) — el GPU es compute-bound real
+
+### El diagnóstico medido
+Con el juego (mundo estable, ~4.800 draws, ~21 fps) en la 5600X + RX 7700 XT:
+- **GPU busy 95-99%**, SCLK **2596 MHz** (boost máximo), MCLK **456 MHz** (memoria idle),
+  mem_busy 0-14%, **69W de 200W** (no power-limited), **CPU total 14%** (10 cores libres).
+- El GPU quema **ALU**, no memoria ni CPU.
+
+### El census del IR traducido (25.694 shaders)
+`VICTORY_SHADER_CENSUS` sobre el `translate --list shaders.rpf`: **40.561.549 instrucciones,
+71% VALU**. Los top shaders por ALU: `CS_ScreenProbes_ActivateProbes` (50.219), los
+`CS_RTShadowTrace32*` (25.566), los `CS_ShadowRenderTiledCascades` (19.168) — la iluminación
+(GI + sombras).
+
+### Los 3 pases implementados (commits `69ccf5e`, `58a6cb5`, `a8bab39`)
+Selects/bitcasts redundantes (`VICTORY_SHADER_OPT` bits 128/256/512). El census **antes/después**
+prueba que **no reducen el total**: `c_total` 40.561.549 → 40.561.549 (idéntico), `c_valu`
+idéntico. Hubo un reacomodo (math_call −10M, arith +17M) pero el total no bajó.
+
+### El wave64 no era el problema
+El `host_max_wave` sale de `o1.WaveLaneCountMax` (la 7700 XT = 64), así que los 23.040 shaders
+wave64 corren **1:1** (sin partirse en dos, que hubiera duplicado el trabajo).
+
+### La conclusión
+El ALU es la **matemática real del juego** (la iluminación de consola). El traductor ya limpia lo
+que puede; el resto es inherente. Para bajar el GPU sin tocar la calidad no hay palanca en el
+traductor. Los 3 pases quedan (no hacen daño, build verde, tests OK — los 4 fallos del `cargo
+test` son pre-existentes y también fallan en el HEAD original).
