@@ -925,6 +925,7 @@ extern "system" fn copy_texture_region_x(
 /// Makes the calls of a stream on `list`: how many, and whether the last one
 /// closed it. Once `left` says so only what must not be lost is done.
 fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool) {
+    let _counts = super::CountBatch::new();
     let (mut i, mut calls, mut closed) = (0, 0, false);
     let mut skip = left();
     #[cfg(feature = "diagnostics")]

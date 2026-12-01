@@ -1922,7 +1922,61 @@ mod state {
     pub(super) use super::ignored_state as viewports;
 }
 
+thread_local! {
+    /// Translation runs on many threads: its counts are gathered here while
+    /// it does, and added to the global ones when it ends ([`CountBatch`]).
+    static BATCHING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Draws, dispatches, and [`TOTALS`] 0..3 of the translation in progress.
+    static PENDING: std::cell::Cell<[u64; 5]> = const { std::cell::Cell::new([0; 5]) };
+}
+
+#[cfg(windows)]
+/// Gathers a translation's counts into [`PENDING`], so the threads
+/// translating do not contend on the global counters, and adds them once it
+/// ends.
+pub(crate) struct CountBatch {
+    prev: bool,
+}
+
+#[cfg(windows)]
+impl CountBatch {
+    pub(crate) fn new() -> Self {
+        Self {
+            prev: BATCHING.with(|b| b.replace(true)),
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for CountBatch {
+    fn drop(&mut self) {
+        let pending = PENDING.with(|p| p.replace([0; 5]));
+        use std::sync::atomic::Ordering::Relaxed;
+        if pending[0] != 0 {
+            DRAWS.fetch_add(pending[0], Relaxed);
+        }
+        if pending[1] != 0 {
+            DISPATCHES.fetch_add(pending[1], Relaxed);
+        }
+        for (i, n) in pending[2..].iter().copied().enumerate() {
+            if n != 0 {
+                TOTALS[i].fetch_add(n, Relaxed);
+            }
+        }
+        BATCHING.with(|b| b.set(self.prev));
+    }
+}
+
 fn count_draw() {
+    if BATCHING.with(|b| b.get()) {
+        PENDING.with(|p| {
+            let mut n = p.get();
+            n[0] += 1;
+            n[2] += 1;
+            p.set(n);
+        });
+        return;
+    }
     DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     TOTALS[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
@@ -1968,7 +2022,7 @@ extern "system" fn execute_indirect(
     count_offset: u64,
 ) {
     count_draw();
-    TOTALS[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    count_indirect();
     let Some((stride, args)) = crate::signature::layout(signature) else {
         return;
     };
@@ -2021,7 +2075,27 @@ pub(crate) fn take_indirect() -> u64 {
     INDIRECT.swap(0, std::sync::atomic::Ordering::Relaxed)
 }
 static INDIRECT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn count_indirect() {
+    if BATCHING.with(|b| b.get()) {
+        PENDING.with(|p| {
+            let mut n = p.get();
+            n[4] += 1;
+            p.set(n);
+        });
+        return;
+    }
+    TOTALS[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
 fn count_dispatch() {
+    if BATCHING.with(|b| b.get()) {
+        PENDING.with(|p| {
+            let mut n = p.get();
+            n[1] += 1;
+            n[3] += 1;
+            p.set(n);
+        });
+        return;
+    }
     DISPATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     TOTALS[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
