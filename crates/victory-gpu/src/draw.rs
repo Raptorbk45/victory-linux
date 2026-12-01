@@ -2169,7 +2169,9 @@ impl State {
         {
             static FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
             let frame = crate::frame::current();
-            if FRAME.swap(frame, Ordering::Relaxed) != frame {
+            if FRAME.load(Ordering::Relaxed) != frame
+                && FRAME.swap(frame, Ordering::Relaxed) != frame
+            {
                 self.heap_textures(list, canon.heap(), canon.host);
             }
         }
@@ -3610,7 +3612,8 @@ impl State {
         // frame has several, and together they get `bake_ms`.
         static BAKED_MS: AtomicU64 = AtomicU64::new(0);
         let frame = crate::frame::current();
-        let first = FRAME.swap(frame, Ordering::Relaxed) != frame;
+        let first = FRAME.load(Ordering::Relaxed) != frame
+            && FRAME.swap(frame, Ordering::Relaxed) != frame;
         if first {
             BAKED_MS.store(0, Ordering::Relaxed);
         }
