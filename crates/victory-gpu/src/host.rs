@@ -5,7 +5,7 @@
 //! ([`Flight`]); ours that have to see their result are waited for
 //! ([`Host::execute`]).
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -1232,6 +1232,8 @@ pub(crate) struct HostList {
     /// ([`HostList::twin_use`]): the pass is recorded before that draw or
     /// dispatch ([`HostList::planes_now`]).
     plane_late: Mutex<Vec<LatePlane>>,
+    /// Whether `plane_late` holds any (checked before its lock is taken).
+    plane_late_any: AtomicBool,
     /// The pipelines the list binds, for reports of slow submissions.
     pipelines: std::sync::Arc<Mutex<std::collections::BTreeSet<String>>>,
     /// What its indirect executions ran, for the report of a removed device.
@@ -4040,6 +4042,7 @@ impl Host {
             states: Mutex::default(),
             twins: Mutex::default(),
             plane_late: Mutex::default(),
+            plane_late_any: AtomicBool::new(false),
             pipelines,
             #[cfg(feature = "diagnostics")]
             indirects,
@@ -5136,10 +5139,10 @@ impl HostList {
         let _closing = crate::timeline::span("closing a host list");
         // Planes noted late by a use no draw or dispatch followed: their
         // pass is `twins_to_depth`'s.
-        self.plane_late
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
+        let mut late = self.plane_late.lock().unwrap_or_else(|e| e.into_inner());
+        late.clear();
+        self.plane_late_any.store(false, Ordering::Release);
+        drop(late);
         self.twins_to_depth();
         self.textures_back();
         let scratch = self
@@ -5257,10 +5260,10 @@ impl HostList {
             .unwrap_or_else(|e| e.into_inner())
             .clear();
         self.twins.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        self.plane_late
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
+        let mut late = self.plane_late.lock().unwrap_or_else(|e| e.into_inner());
+        late.clear();
+        self.plane_late_any.store(false, Ordering::Release);
+        drop(late);
         self.pipelines
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -5476,10 +5479,10 @@ impl HostList {
         if copy && !colour && twin.plane.is_some() {
             u.late = true;
             crate::resource::PLANES[2].fetch_add(1, Ordering::Relaxed);
-            self.plane_late
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push((depth.clone(), twin.clone()));
+            let mut late = self.plane_late.lock().unwrap_or_else(|e| e.into_inner());
+            late.push((depth.clone(), twin.clone()));
+            self.plane_late_any.store(true, Ordering::Release);
+            drop(late);
         }
         drop(twins);
         if copy {
@@ -5496,7 +5499,13 @@ impl HostList {
 
     /// The depth planes used before their pass since the last call.
     pub(crate) fn take_plane_late(&self) -> Vec<LatePlane> {
-        std::mem::take(&mut *self.plane_late.lock().unwrap_or_else(|e| e.into_inner()))
+        if !self.plane_late_any.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        let mut late = self.plane_late.lock().unwrap_or_else(|e| e.into_inner());
+        let v = std::mem::take(&mut *late);
+        self.plane_late_any.store(false, Ordering::Release);
+        v
     }
 
     /// Records now the pass that draws each plane's
