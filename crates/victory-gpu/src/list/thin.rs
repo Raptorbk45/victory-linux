@@ -255,7 +255,10 @@ impl Recording {
                 (chunk, inner.back as This)
             };
             let began = crate::clock::Instant::now();
+            crate::queuestats::set_kind_now(self.kind);
             let (calls, closed) = translate(back, &chunk, || self.abandoned.load(Acquire));
+            crate::queuestats::set_kind_now(u32::MAX);
+            crate::queuestats::note_calls(self.kind, calls);
             STATS[0].fetch_add(calls, Relaxed);
             STATS[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
             let mut inner = held(&self.inner);

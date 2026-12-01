@@ -1968,6 +1968,7 @@ impl Drop for CountBatch {
 }
 
 fn count_draw() {
+    crate::queuestats::note_draw();
     if BATCHING.with(|b| b.get()) {
         PENDING.with(|p| {
             let mut n = p.get();
@@ -2087,6 +2088,7 @@ fn count_indirect() {
     TOTALS[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 fn count_dispatch() {
+    crate::queuestats::note_dispatch();
     if BATCHING.with(|b| b.get()) {
         PENDING.with(|p| {
             let mut n = p.get();

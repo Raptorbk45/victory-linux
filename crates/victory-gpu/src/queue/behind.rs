@@ -882,6 +882,7 @@ pub(super) fn submit(this: This, lists: &[This]) {
     if recordings.is_empty() {
         return;
     }
+    crate::queuestats::note_submit(super::queue(this).kind, lists.len());
     let before = QUEUED.fetch_add(1, Relaxed);
     STATS[DEPTH].fetch_add(before, Relaxed);
     STATS[DEEPEST].fetch_max(before + 1, Relaxed);
@@ -902,6 +903,11 @@ fn room(queued: u64) {
 /// What a submission of `lists` is in the line.
 fn jobs_of(this: This, lists: &[This]) -> Vec<Job> {
     let queue = this as usize;
+    let kind = super::queue(this).kind;
+    let stats = crate::queuestats::level() > 0;
+    let frame = super::FRAMES.load(std::sync::atomic::Ordering::Relaxed);
+    let tracing_parts = crate::queuestats::trace(frame);
+    let mut part = 0usize;
     // In one piece up to the first list that waits for a memory value; the
     // rest part by part, each behind its waits.
     let first = lists
@@ -925,10 +931,54 @@ fn jobs_of(this: This, lists: &[This]) -> Vec<Job> {
     let mut jobs: Vec<Job> = Vec::new();
     if first > 0 {
         let (taken, order) = crate::list::detach(&lists[..first]);
+        if stats {
+            let addrs: Vec<usize> = taken
+                .iter()
+                .flat_map(|d| d.host().value_write_addresses())
+                .collect();
+            crate::queuestats::note_part(kind);
+            crate::queuestats::note_writes(kind, &addrs);
+            if tracing_parts {
+                crate::queuestats::trace_part(
+                    frame,
+                    queue,
+                    kind,
+                    part,
+                    taken.len(),
+                    &[],
+                    addrs.len(),
+                );
+            }
+            part += 1;
+        }
         jobs.push(Job::Run(queue, taken, order));
     }
     if first < lists.len() {
         for (waits, taken, order) in crate::list::detach_parts(&lists[first..]) {
+            if stats {
+                let addrs: Vec<usize> = taken
+                    .iter()
+                    .flat_map(|d| d.host().value_write_addresses())
+                    .collect();
+                let wait_addrs: Vec<usize> = waits.iter().map(|w| w.place().0).collect();
+                crate::queuestats::note_part(kind);
+                for w in &waits {
+                    crate::queuestats::note_value_wait(kind, w.place().0);
+                }
+                crate::queuestats::note_writes(kind, &addrs);
+                if tracing_parts {
+                    crate::queuestats::trace_part(
+                        frame,
+                        queue,
+                        kind,
+                        part,
+                        taken.len(),
+                        &wait_addrs,
+                        addrs.len(),
+                    );
+                }
+                part += 1;
+            }
             jobs.extend(waits.into_iter().map(Job::Value));
             jobs.push(Job::Run(queue, taken, order));
         }
@@ -940,6 +990,7 @@ pub(super) fn map(
     this: This,
     apply: Box<dyn FnOnce() + Send>,
 ) -> Result<(), Box<dyn FnOnce() + Send>> {
+    crate::queuestats::note_map(super::queue(this).kind);
     if OURS.get() {
         return Err(apply);
     }
@@ -950,6 +1001,7 @@ pub(super) fn map(
 /// A signal of queue `this`: behind what it has in the line; if that is
 /// nothing, behind the flights in the air, or now.
 pub(super) fn signal(this: This, fence: This, value: u64) {
+    crate::queuestats::note_signal(super::queue(this).kind);
     let fence = fence as usize;
     lane().push_behind(this as usize, false, Job::Signal(fence, value), || {
         if !crate::host::late_signal(fence, value) {
@@ -961,6 +1013,7 @@ pub(super) fn signal(this: This, fence: This, value: u64) {
 /// Queue `this` waits for `fence`: nothing if it has nothing in the line and
 /// the fence is there already.
 pub(super) fn wait(this: This, fence: This, value: u64) {
+    crate::queuestats::note_qwait(super::queue(this).kind);
     let always = crate::fence::completed(fence) < value;
     lane().push_behind(
         this as usize,
@@ -978,6 +1031,7 @@ pub(super) fn present(
     overlay: Option<(std::sync::Arc<crate::resource::HostTexture>, u32)>,
     shown: super::Shown,
 ) {
+    crate::queuestats::note_present(super::queue(this).kind);
     QUEUED.fetch_add(1, Relaxed);
     STATS[PRESENTS].fetch_add(1, Relaxed);
     lane().push(this as usize, [Job::Present(texture, overlay, shown)]);
