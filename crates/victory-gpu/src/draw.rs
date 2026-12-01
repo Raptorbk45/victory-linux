@@ -33,7 +33,7 @@ mod tiled;
 pub(crate) mod sub {
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    pub(crate) const N: usize = 19;
+    pub(crate) const N: usize = 24;
     pub(crate) const EI_PRE: usize = 0;
     pub(crate) const EI_FIND: usize = 1;
     pub(crate) const EI_CLAMP: usize = 2;
@@ -53,6 +53,11 @@ pub(crate) mod sub {
     pub(crate) const BI_MEMORY: usize = 16;
     pub(crate) const BI_USER: usize = 17;
     pub(crate) const BI_VIEWS: usize = 18;
+    pub(crate) const RT_PRE: usize = 19;
+    pub(crate) const RT_HIT: usize = 20;
+    pub(crate) const RT_MISS: usize = 21;
+    pub(crate) const RT_UAV: usize = 22;
+    pub(crate) const RT_READY: usize = 23;
 
     pub(crate) const NAMES: [&str; N] = [
         "indirect: checks + host pipeline",
@@ -74,6 +79,11 @@ pub(crate) mod sub {
         "bind: memory_ready (all stages)",
         "bind: user_data (all stages)",
         "bind: root views (all stages)",
+        "record_tables: per-group checks before scan (roots/heap_of/cpu_ask/beside/want/heat)",
+        "record_tables: scan() cache hit",
+        "record_tables: scan() miss (whole walk, includes the two below)",
+        "record_tables: scan() miss: buffer UAV views (view + table_readable)",
+        "record_tables: scan() miss: table_readable of non-buffer views",
     ];
 
     thread_local! {
@@ -2822,6 +2832,8 @@ impl State {
         let space = u64::from(victory_shader::emit::RECORDS_SPACE);
         let mut made = Few::default();
         for group in &plan.groups {
+            #[cfg(feature = "diagnostics")]
+            let mut pre = sub::Lap::new();
             let Some(&Root::Table(table)) = self.roots_ref(compute).get(usize::from(group.slot))
             else {
                 continue;
@@ -2834,6 +2846,8 @@ impl State {
             }
             if crate::um::cpu_ask(table, u64::from(group.max_dword) * 4 + 32, "record table") {
                 if let Some(copy) = self.beside(list, table, group.max_dword / 8 + 1, &[]) {
+                    #[cfg(feature = "diagnostics")]
+                    pre.mark(sub::RT_PRE);
                     made.push((group.slot, self.scan(list, c, group, table, copy, compute)));
                     continue;
                 }
@@ -2866,6 +2880,8 @@ impl State {
             };
             crate::um::lazy::want(table as usize, bytes as usize);
             crate::um::heat(table, bytes);
+            #[cfg(feature = "diagnostics")]
+            pre.mark(sub::RT_PRE);
             made.push((
                 group.slot,
                 self.scan(list, c, group, table, direct as u32, compute),
@@ -2884,6 +2900,8 @@ impl State {
         compute: bool,
     ) -> u32 {
         use crate::records::{BUFFER, SLOT, UNCOVERED};
+        #[cfg(feature = "diagnostics")]
+        let mut total = sub::Lap::new();
         let tested = TESTED_DEPTH.get();
         let key = (
             table,
@@ -2912,6 +2930,8 @@ impl State {
             if depth {
                 TESTED_DEPTH.set((tested.0, true));
             }
+            #[cfg(feature = "diagnostics")]
+            total.mark(sub::RT_HIT);
             return offset;
         }
         self.counts[0] += 1;
@@ -2943,9 +2963,13 @@ impl State {
                     }
                 };
                 if written {
+                    #[cfg(feature = "diagnostics")]
+                    let mut uav = sub::Lap::new();
                     if let Some(view) = crate::descriptor::view(at) {
                         table_readable(list, ResourceType::Uav, &view, group.slot, k * 8);
                     }
+                    #[cfg(feature = "diagnostics")]
+                    uav.mark(sub::RT_UAV);
                 } else if words[3] & UNCOVERED != 0 && !crate::records::reached(at) {
                     uncovered.push(k);
                 }
@@ -3012,7 +3036,11 @@ impl State {
                 );
             }
             TESTED_DEPTH.set((tested.0, false));
+            #[cfg(feature = "diagnostics")]
+            let mut rd = sub::Lap::new();
             table_readable(list, kind, &view, group.slot, k * 8);
+            #[cfg(feature = "diagnostics")]
+            rd.mark(sub::RT_READY);
             let depth = TESTED_DEPTH.get().1;
             read_depth |= depth;
             if words[3] & BUFFER == 0 {
@@ -3032,6 +3060,8 @@ impl State {
         if once {
             self.scanned.insert(key, (list.epoch(), offset, read_depth));
         }
+        #[cfg(feature = "diagnostics")]
+        total.mark(sub::RT_MISS);
         offset
     }
 
