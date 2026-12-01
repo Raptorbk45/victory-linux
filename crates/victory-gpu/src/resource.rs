@@ -1287,19 +1287,49 @@ fn video_memory_percent() -> u64 {
     pct
 }
 
+/// `VICTORY_TEXTURE_MAX_SIZE=<texels>`: the size no side of a streamed placed 2D
+/// texture's host copy passes while the card has room (the low-pressure tier of
+/// [`over_cap`]; the 512 and 256 tiers under VRAM pressure still apply, never
+/// larger than this). Unset: 1024 (as before this switch). `0`: no fixed cap, only
+/// the pressure tiers. Values under 256 count as 256. After RAZDA 07a4db0 /
+/// AnyXboxX #506 (`tiles::max_size`).
+#[cfg(windows)]
+fn texture_size_cap() -> u32 {
+    static CAP: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| {
+        let asked = std::env::var("VICTORY_TEXTURE_MAX_SIZE").ok();
+        let cap = parse_texture_size_cap(asked.as_deref());
+        if asked.is_some() {
+            tracing::info!(cap, "texture levels above the size cap are not kept on the card (VICTORY_TEXTURE_MAX_SIZE)");
+        }
+        cap
+    })
+}
+
+#[cfg(windows)]
+fn parse_texture_size_cap(value: Option<&str>) -> u32 {
+    match value.and_then(|v| v.trim().parse::<u32>().ok()) {
+        None => 1024,
+        Some(0) => u32::MAX,
+        Some(n) => n.max(256),
+    }
+}
+
 /// How many of a streamed placed 2D texture's largest mips to skip so no side
 /// passes 1024, then 512 from 92 % of the VRAM budget and 256 from 97 % (after
 /// `VIctory-vitesse` 7ada43b6).
+/// The top tier is `VICTORY_TEXTURE_MAX_SIZE` ([`texture_size_cap`]), 1024 by default.
 /// Keeps 16 GB cards from filling VRAM and stalling thousands of textures.
 #[cfg(windows)]
 fn over_cap(desc: &ResourceDesc) -> u32 {
+    let top = texture_size_cap();
     let max = match video_memory_percent() {
-        0..92 => 1024,
-        92..97 => 512,
-        _ => 256,
+        0..92 => top,
+        92..97 => top.min(512),
+        _ => top.min(256),
     };
     let mut skip = 0u32;
-    while (desc.width >> skip) > max || (u64::from(desc.height) >> skip) > max {
+    while (desc.width >> skip) > u64::from(max) || (u64::from(desc.height) >> skip) > u64::from(max) {
         if skip + 1 >= u32::from(desc.mip_levels) {
             break;
         }
@@ -4003,6 +4033,16 @@ mod tests {
     mod native_triangle {
         use super::*;
         include!("resource/native_triangle_test.rs");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_texture_size_cap_is_read() {
+        assert_eq!(parse_texture_size_cap(None), 1024);
+        assert_eq!(parse_texture_size_cap(Some("nope")), 1024);
+        assert_eq!(parse_texture_size_cap(Some("0")), u32::MAX);
+        assert_eq!(parse_texture_size_cap(Some(" 2048 ")), 2048);
+        assert_eq!(parse_texture_size_cap(Some("64")), 256);
     }
 
     #[test]
