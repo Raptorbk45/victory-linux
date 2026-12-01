@@ -93,6 +93,13 @@ fn retired() -> std::sync::MutexGuard<'static, std::collections::VecDeque<(u64, 
 static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static FINISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Set by any thread that met an out-of-memory: the submitting thread's next [`sweep`] runs at once
+/// (not once a second) so the idle host copies/staging/windows go now. (Those sweeps are
+/// documented as submit-thread-only, so a title thread never runs them itself.)
+static RECLAIM_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// `now_ms` of the last immediate reclaim ([`Host::emergency_reclaim`]), for its 250 ms cooldown.
+static RECLAIM_LAST_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// A retired object, dropped on whatever thread finishes the submission.
 #[allow(dead_code)]
 enum Retired {
@@ -152,6 +159,17 @@ pub(crate) fn available_physical_ram() -> Option<u64> {
     // SAFETY: a sized structure.
     let ok = unsafe { GlobalMemoryStatusEx(&mut m) } != 0;
     ok.then_some(m.ullAvailPhys)
+}
+
+/// System commit headroom (`CommitLimit - CommitTotal`) in bytes (for the reclaim's log).
+pub(crate) fn available_commit_bytes() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: plain data the call fills in.
+    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: a sized structure.
+    let ok = unsafe { GlobalMemoryStatusEx(&mut m) } != 0;
+    ok.then_some(m.ullAvailPageFile)
 }
 
 /// How long host copies of textures the title fills must have been idle to
@@ -334,7 +352,11 @@ fn sweep() {
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let now = now_ms();
     let last = LAST.load(Ordering::Relaxed);
-    if now < last + 1000
+    if RECLAIM_ASKED.swap(false, Ordering::AcqRel) {
+        // An out-of-memory asked for the reclaim: not after the second.
+        LAST.store(now, Ordering::Relaxed);
+        tracing::warn!("sweep at once: an out-of-memory asked for a reclaim");
+    } else if now < last + 1000
         || LAST
             .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
             .is_err()
@@ -1174,6 +1196,12 @@ fn give_batch_buffers(buffers: Vec<ID3D12Resource>) {
         }
     }
     drop(overflow);
+}
+
+/// Drops every spare indirect-batch buffer (VRAM) at once; the next list that needs one makes its own.
+fn trim_batch_buffers() {
+    let gone: Vec<BatchBuf> = std::mem::take(&mut *SPARE_BATCH.lock().unwrap_or_else(|e| e.into_inner()));
+    drop(gone);
 }
 
 /// A host command list and its allocator, always used together.
@@ -3879,11 +3907,44 @@ impl Host {
         list
     }
 
+    /// After an `E_OUTOFMEMORY` (or under memory pressure): lets go what can be let go from any
+    /// thread now (spare batch buffers, idle empty pool blocks, retired objects whose submissions
+    /// finished) and asks the submitting thread's next [`sweep`] to run at once (idle host
+    /// copies, staging buffers and windows of title memory). At most one immediate pass per
+    /// 250 ms; the ask itself is never lost. After RAZDA 8a6dbd7 `emergency_reclaim`.
+    pub(crate) fn emergency_reclaim(&self, reason: &str) {
+        RECLAIM_ASKED.store(true, Ordering::Release);
+        let now = now_ms();
+        let last = RECLAIM_LAST_MS.load(Ordering::Relaxed);
+        if last != 0 && now.saturating_sub(last) < 250 {
+            return;
+        }
+        if RECLAIM_LAST_MS
+            .compare_exchange(last, now.max(1), Ordering::AcqRel, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        trim_batch_buffers();
+        crate::pool::room(self.video_memory());
+        bury(FINISHED.load(Ordering::Acquire));
+        let mem = self.video_memory();
+        tracing::warn!(
+            reason,
+            vram_used_mb = mem.map_or(0, |m| m[1] >> 20),
+            vram_budget_mb = mem.map_or(0, |m| m[0] >> 20),
+            shared_used_mb = mem.map_or(0, |m| m[3] >> 20),
+            avail_ram_mb = available_physical_ram().map_or(0, |b| b >> 20),
+            avail_commit_mb = available_commit_bytes().map_or(0, |b| b >> 20),
+            "emergency reclaim"
+        );
+    }
+
     /// An allocator and a closed list for a prelude.
     fn make_prelude(&self) -> Option<Prelude> {
-        // SAFETY: plain object creation.
-        let made: windows::core::Result<Prelude> = unsafe {
-            (|| {
+        let try_make = || -> windows::core::Result<Prelude> {
+            // SAFETY: plain object creation.
+            unsafe {
                 let allocator: ID3D12CommandAllocator = self
                     .device
                     .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
@@ -3895,7 +3956,16 @@ impl Host {
                 )?;
                 list.Close()?;
                 Ok((allocator, list))
-            })()
+            }
+        };
+        let made = match try_make() {
+            Err(e) if e.code() == windows::Win32::Foundation::E_OUTOFMEMORY => {
+                crate::residency::allocation_error(&e);
+                self.emergency_reclaim("make_prelude E_OUTOFMEMORY");
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                try_make()
+            }
+            other => other,
         };
         LISTS[1].fetch_add(1, Ordering::Relaxed);
         match made {
@@ -3908,67 +3978,78 @@ impl Host {
     }
 
     fn make_list(&self) -> windows::core::Result<HostList> {
-        // SAFETY: plain object creation.
-        unsafe {
-            let allocator: ID3D12CommandAllocator = self
-                .device
-                .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
-            let list: ID3D12GraphicsCommandList = self.device.CreateCommandList(
-                0,
-                D3D12_COMMAND_LIST_TYPE_DIRECT,
-                &allocator,
-                None,
-            )?;
-            #[cfg(feature = "diagnostics")]
-            self.tile(&list);
-            #[cfg(feature = "diagnostics")]
-            let notes = std::sync::Arc::<Mutex<Vec<Note>>>::default();
-            let pipelines = std::sync::Arc::<Mutex<std::collections::BTreeSet<String>>>::default();
-            #[cfg(feature = "diagnostics")]
-            let indirects = indirects::Shared::default();
-            #[cfg(feature = "diagnostics")]
-            if dred_on() || dred_light() {
-                static NUMBER: AtomicU32 = AtomicU32::new(0);
-                let number = NUMBER.fetch_add(1, Ordering::Relaxed);
-                name(&list, || format!("victory host list {number}"));
-                let mut all = LIST_NOTES.lock().unwrap_or_else(|e| e.into_inner());
-                if number.is_multiple_of(256) {
-                    all.retain(|_, l| l.0.strong_count() > 0);
-                }
-                all.insert(
-                    number,
-                    (
-                        std::sync::Arc::downgrade(&notes),
-                        std::sync::Arc::downgrade(&pipelines),
-                        std::sync::Arc::downgrade(&indirects),
-                    ),
-                );
+        let create_pair = || -> windows::core::Result<(ID3D12CommandAllocator, ID3D12GraphicsCommandList)> {
+            // SAFETY: plain object creation.
+            unsafe {
+                let allocator: ID3D12CommandAllocator = self.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
+                let list: ID3D12GraphicsCommandList = self.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)?;
+                Ok((allocator, list))
             }
-            Ok(HostList {
-                #[cfg(feature = "diagnostics")]
-                gpuvm: Mutex::default(),
-                allocator: Mutex::new((allocator, now_ms())),
-                list: rec::Rec::new(list),
-                deferred: Mutex::default(),
-                scratch: Mutex::default(),
-                states: Mutex::default(),
-                twins: Mutex::default(),
-                plane_late: Mutex::default(),
-                pipelines,
-                #[cfg(feature = "diagnostics")]
-                indirects,
-                budget: OnceLock::new(),
-                card_budget: OnceLock::new(),
-                indirect_args: Mutex::default(),
-                batch_args: Mutex::default(),
-                coming: Mutex::default(),
-                arena_uses: Default::default(),
-                epoch: std::sync::atomic::AtomicU64::new(next_epoch()),
-                _alive: Counted::new(),
-                #[cfg(feature = "diagnostics")]
-                notes,
-            })
+        };
+        let mut attempt = 0;
+        let (allocator, list) = loop {
+            match create_pair() {
+                Ok(pair) => break pair,
+                Err(e) if e.code() == windows::Win32::Foundation::E_OUTOFMEMORY && attempt < 2 => {
+                    crate::residency::allocation_error(&e);
+                    self.emergency_reclaim("make_list E_OUTOFMEMORY");
+                    if attempt == 1 {
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                    }
+                    attempt += 1;
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        #[cfg(feature = "diagnostics")]
+        self.tile(&list);
+        #[cfg(feature = "diagnostics")]
+        let notes = std::sync::Arc::<Mutex<Vec<Note>>>::default();
+        let pipelines = std::sync::Arc::<Mutex<std::collections::BTreeSet<String>>>::default();
+        #[cfg(feature = "diagnostics")]
+        let indirects = indirects::Shared::default();
+        #[cfg(feature = "diagnostics")]
+        if dred_on() || dred_light() {
+            static NUMBER: AtomicU32 = AtomicU32::new(0);
+            let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+            name(&list, || format!("victory host list {number}"));
+            let mut all = LIST_NOTES.lock().unwrap_or_else(|e| e.into_inner());
+            if number.is_multiple_of(256) {
+                all.retain(|_, l| l.0.strong_count() > 0);
+            }
+            all.insert(
+                number,
+                (
+                    std::sync::Arc::downgrade(&notes),
+                    std::sync::Arc::downgrade(&pipelines),
+                    std::sync::Arc::downgrade(&indirects),
+                ),
+            );
         }
+        Ok(HostList {
+            #[cfg(feature = "diagnostics")]
+            gpuvm: Mutex::default(),
+            allocator: Mutex::new((allocator, now_ms())),
+            list: rec::Rec::new(list),
+            deferred: Mutex::default(),
+            scratch: Mutex::default(),
+            states: Mutex::default(),
+            twins: Mutex::default(),
+            plane_late: Mutex::default(),
+            pipelines,
+            #[cfg(feature = "diagnostics")]
+            indirects,
+            budget: OnceLock::new(),
+            card_budget: OnceLock::new(),
+            indirect_args: Mutex::default(),
+            batch_args: Mutex::default(),
+            coming: Mutex::default(),
+            arena_uses: Default::default(),
+            epoch: std::sync::atomic::AtomicU64::new(next_epoch()),
+            _alive: Counted::new(),
+            #[cfg(feature = "diagnostics")]
+            notes,
+        })
     }
 
     /// The card's clock ([`CARD_CLOCK_US`]), made at the first send.
@@ -5069,10 +5150,51 @@ impl HostList {
         self.card_budget_out();
         self.take_coming();
         // SAFETY: our list.
-        if let Err(e) = unsafe { self.list.Close() } {
-            fail(format_args!(
-                "a host command list did not close ({e}): a command recorded into it was invalid"
-            ));
+        match unsafe { self.list.Close() } {
+            Ok(()) => {}
+            Err(e) if e.code() == windows::Win32::Foundation::E_OUTOFMEMORY => {
+                crate::residency::allocation_error(&e);
+                if let Some(h) = host() {
+                    h.emergency_reclaim("HostList::close E_OUTOFMEMORY");
+                }
+                // SAFETY: retry closing after the reclaim.
+                if let Err(e2) = unsafe { self.list.Close() } {
+                    if e2.code() != windows::Win32::Foundation::E_OUTOFMEMORY {
+                        fail(format_args!(
+                            "a host command list did not close after an out-of-memory reclaim ({e2}): a command recorded into it was invalid"
+                        ));
+                    }
+                    // D3D12 latches an out-of-memory met while recording until the list is reset:
+                    // an empty closed list takes its place (its commands are lost: a glitch in
+                    // that list's frame) instead of aborting the process or submitting an open list.
+                    let recovered = {
+                        let allocator = self.allocator.lock().unwrap_or_else(|e| e.into_inner());
+                        // SAFETY: this list failed to close and is not submitted with its failed
+                        // commands, so nothing runs from its allocator.
+                        unsafe {
+                            allocator
+                                .0
+                                .Reset()
+                                .and_then(|()| self.list.Reset(&allocator.0, None))
+                                .and_then(|()| self.list.Close())
+                        }
+                    };
+                    match recovered {
+                        Ok(()) => tracing::error!(
+                            error = %e2,
+                            "a host command list met E_OUTOFMEMORY at close: recovered by resetting it empty after the emergency reclaim (its commands were dropped)"
+                        ),
+                        Err(e3) => fail(format_args!(
+                            "a host command list did not close after E_OUTOFMEMORY reclaim and recovery ({e2}; reset {e3})"
+                        )),
+                    }
+                }
+            }
+            Err(e) => {
+                fail(format_args!(
+                    "a host command list did not close ({e}): a command recorded into it was invalid"
+                ));
+            }
         }
     }
 
