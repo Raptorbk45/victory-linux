@@ -5135,6 +5135,16 @@ impl Host {
 }
 
 impl HostList {
+    /// The addresses of this list's bottom-of-pipe value writes (M3, `crate::queuestats`).
+    pub(crate) fn value_write_addresses(&self) -> Vec<usize> {
+        self.deferred()
+            .writes
+            .iter()
+            .filter(|(_, w, _)| matches!(w, crate::queue::Written::Value(_)))
+            .map(|&(a, _, _)| a)
+            .collect()
+    }
+
     pub(crate) fn close(&self) {
         let _closing = crate::timeline::span("closing a host list");
         // Planes noted late by a use no draw or dispatch followed: their
@@ -5354,6 +5364,9 @@ impl HostList {
                 let before = std::mem::replace(&mut o.get_mut().1, wanted);
                 if before != wanted {
                     self.changed_something();
+                    if copy.flags() & 0x3 != 0 {
+                        crate::queuestats::note_compute(crate::queuestats::C::RtDsTransition);
+                    }
                 }
                 (before != wanted).then_some(before)
             }
@@ -5396,6 +5409,9 @@ impl HostList {
         };
         drop(states);
         if let Some(before) = before {
+            if copy.flags() & 0x3 != 0 {
+                crate::queuestats::note_compute(crate::queuestats::C::RtDsSettle);
+            }
             let barrier = transition(
                 &copy.texture,
                 D3D12_RESOURCE_STATES(before as i32),
@@ -5494,6 +5510,7 @@ impl HostList {
         if colour && let Some(plane) = &twin.plane {
             self.settle(plane, UNORDERED_ACCESS);
         }
+        crate::queuestats::note_compute(crate::queuestats::C::TwinUse);
         true
     }
 
@@ -5542,6 +5559,7 @@ impl HostList {
         const DEPTH_WRITE: u32 = 0x10;
         const PIXEL_SHADER_RESOURCE: u32 = 0x80;
         let Some(plane) = &twin.plane else { return };
+        crate::queuestats::note_compute(crate::queuestats::C::PlanePass);
         self.settle(depth, DEPTH_WRITE);
         self.settle(plane, PIXEL_SHADER_RESOURCE);
         record_plane_pass(&self.list, &depth.texture, &plane.texture);
