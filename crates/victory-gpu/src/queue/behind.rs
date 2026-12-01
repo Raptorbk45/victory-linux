@@ -496,13 +496,16 @@ type Recordings = std::sync::Arc<[std::sync::Arc<crate::list::thin::Recording>]>
 /// to the other host queue: a value wait of theirs passed without its value in
 /// memory (met by a flight, or forced at a present).
 static CROSS: Mutex<crate::segments::Marks> = Mutex::new(crate::segments::Marks::new());
-fn cross_mark(queue: usize) {
+fn cross_mark(queue: usize, writer: u64) {
     if crate::host::compute_queue_on() {
-        CROSS.lock().unwrap_or_else(|e| e.into_inner()).mark(queue);
+        CROSS.lock().unwrap_or_else(|e| e.into_inner()).mark(queue, writer);
     }
 }
-fn cross_take(queue: usize) -> bool {
-    crate::host::compute_queue_on() && CROSS.lock().unwrap_or_else(|e| e.into_inner()).take(queue)
+fn cross_take(queue: usize) -> Option<u64> {
+    if !crate::host::compute_queue_on() {
+        return None;
+    }
+    CROSS.lock().unwrap_or_else(|e| e.into_inner()).take(queue)
 }
 
 /// What the title's queues put in the line.
@@ -637,17 +640,27 @@ impl Work for Job {
             _ => return Err(next),
         };
         let hosts = || lists.1.iter().map(|&i| lists.0[i].host());
-        let mut cross = false;
+        let mut writer: Option<u64> = None;
         match &next {
             Job::Value(_, wait) => {
                 let in_memory = wait.met();
-                let met = in_memory
-                    || crate::host::late_met_known(wait) == Some(true)
-                    || hosts().any(|list| crate::host::will_meet(list, wait));
+                let in_air = !in_memory && crate::host::late_met_known(wait) == Some(true);
+                let met = in_memory || in_air || hosts().any(|list| crate::host::will_meet(list, wait));
                 if !met {
                     return Err(next);
                 }
-                cross = !in_memory;
+                // (Met by a list of this same submission: the segments' handoffs order it.)
+                writer = if in_memory {
+                    None
+                } else if in_air {
+                    Some(if crate::host::compute_queue_on() {
+                        crate::host::late_writer(wait).unwrap_or(u64::MAX)
+                    } else {
+                        u64::MAX
+                    })
+                } else {
+                    Some(0)
+                };
             }
             &Job::Wait(fence, value) => {
                 if crate::fence::completed(fence as This) < value
@@ -692,8 +705,8 @@ impl Work for Job {
             _ => {}
         }
         *self = Job::Joined(queue, lists, order, parts, signals);
-        if cross {
-            cross_mark(queue);
+        if let Some(w) = writer {
+            cross_mark(queue, w);
         }
         Ok(run)
     }
@@ -721,14 +734,17 @@ impl Work for Job {
             Job::Wait(..) | Job::Lists(..) => {}
             Job::Value(queue, wait) => {
                 if !wait.met() {
-                    cross_mark(queue);
+                    let w = if crate::host::compute_queue_on() {
+                        crate::host::late_writer(&wait).unwrap_or(u64::MAX)
+                    } else {
+                        u64::MAX
+                    };
+                    cross_mark(queue, w);
                 }
             }
             Job::Run(queue, lists, order) => {
-                let origin = crate::host::Origin {
-                    queue,
-                    cross: cross_take(queue),
-                };
+                let taken = cross_take(queue);
+                let origin = crate::host::Origin { queue, cross: taken.is_some(), writer: taken.unwrap_or(u64::MAX) };
                 #[cfg(feature = "diagnostics")]
                 crate::capture::op(queue, || {
                     format!("RUN submission of {} lists (its thread's)", order.len())
@@ -740,10 +756,8 @@ impl Work for Job {
                 QUEUED.fetch_sub(1, Relaxed);
             }
             Job::Joined(queue, lists, order, parts, signals) => {
-                let origin = crate::host::Origin {
-                    queue,
-                    cross: cross_take(queue),
-                };
+                let taken = cross_take(queue);
+                let origin = crate::host::Origin { queue, cross: taken.is_some(), writer: taken.unwrap_or(u64::MAX) };
                 #[cfg(feature = "diagnostics")]
                 crate::capture::op(queue, || {
                     format!(

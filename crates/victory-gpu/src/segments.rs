@@ -160,6 +160,33 @@ pub(crate) fn wait_for(first: Q, global: [u64; 2], own: [u64; 2], cross: bool) -
     (v > 0).then_some((o, v))
 }
 
+/// F2-4 (§4.4 by the writer): the wait before a submission whose first list
+/// runs on `first`. `cross`: None no value wait passed unmet (only the title
+/// queue's own order, `own`); Some(u64::MAX) the writer is unknown (everything
+/// sent to the other queue, as `wait_for`); Some(0) nothing beyond the
+/// queues' order; Some(w) submission `w` writes it: the other queue up to `w`,
+/// or nothing if `w` ran no lists there (`worked`: [Gfx, Compute] of `w`,
+/// None if not known any more).
+pub(crate) fn wait_for_writer(
+    first: Q,
+    global: [u64; 2],
+    own: [u64; 2],
+    cross: Option<u64>,
+    worked: Option<[bool; 2]>,
+) -> Option<(Q, u64)> {
+    let o = first.other();
+    let by_writer = match cross {
+        None | Some(0) => 0,
+        Some(u64::MAX) => global[o.index()],
+        Some(w) => match worked {
+            Some(on) if !on[o.index()] => 0,
+            _ => w,
+        },
+    };
+    let v = own[o.index()].max(by_writer);
+    (v > 0).then_some((o, v))
+}
+
 /// The queues a plan executes lists on: [Gfx, Compute].
 pub(crate) fn worked(ops: &[Op]) -> [bool; 2] {
     let mut w = [false; 2];
@@ -172,20 +199,24 @@ pub(crate) fn worked(ops: &[Op]) -> [bool; 2] {
 }
 
 /// Title queues (by address) marked to wait for the other host queue at
-/// their next submission (`queue/behind.rs`).
-pub(crate) struct Marks(Vec<usize>);
+/// their next submission (`queue/behind.rs`), with the submission number that
+/// writes what they waited for (F2-4): 0 none needed beyond the queues'
+/// order, `u64::MAX` unknown (everything sent to the other queue).
+pub(crate) struct Marks(Vec<(usize, u64)>);
 
 impl Marks {
     pub(crate) const fn new() -> Self { Marks(Vec::new()) }
-    pub(crate) fn mark(&mut self, queue: usize) {
-        if !self.0.contains(&queue) { self.0.push(queue); }
-    }
-    /// Whether `queue` was marked; the mark goes.
-    pub(crate) fn take(&mut self, queue: usize) -> bool {
-        match self.0.iter().position(|&q| q == queue) {
-            Some(at) => { self.0.swap_remove(at); true }
-            None => false,
+    /// Marks `queue`; with several marks the latest writer stays.
+    pub(crate) fn mark(&mut self, queue: usize, writer: u64) {
+        match self.0.iter_mut().find(|(q, _)| *q == queue) {
+            Some((_, w)) => *w = (*w).max(writer),
+            None => self.0.push((queue, writer)),
         }
+    }
+    /// The mark of `queue` (its writer), if any; the mark goes.
+    pub(crate) fn take(&mut self, queue: usize) -> Option<u64> {
+        let at = self.0.iter().position(|&(q, _)| q == queue)?;
+        Some(self.0.swap_remove(at).1)
     }
 }
 
@@ -490,14 +521,74 @@ mod tests {
     #[test]
     fn marks_take_once() {
         let mut marks = Marks::new();
-        marks.mark(1);
-        marks.mark(1);
-        assert!(marks.take(1));
-        assert!(!marks.take(1));
-        marks.mark(1);
-        marks.mark(2);
-        assert!(marks.take(2));
-        assert!(marks.take(1));
+        marks.mark(1, 5);
+        marks.mark(1, 3);
+        assert_eq!(marks.take(1), Some(5));
+        assert_eq!(marks.take(1), None);
+        marks.mark(1, u64::MAX);
+        marks.mark(2, 0);
+        assert_eq!(marks.take(2), Some(0));
+        assert_eq!(marks.take(1), Some(u64::MAX));
+    }
+
+    #[test]
+    fn writer_none_is_own_order() {
+        assert_eq!(
+            wait_for_writer(Q::Gfx, [9, 9], [0, 4], None, None),
+            Some((Q::Compute, 4))
+        );
+        assert_eq!(
+            wait_for_writer(Q::Gfx, [9, 9], [0, 0], None, None),
+            None
+        );
+    }
+
+    #[test]
+    fn writer_unknown_is_everything() {
+        assert_eq!(
+            wait_for_writer(Q::Compute, [10, 8], [0, 0], Some(u64::MAX), None),
+            Some((Q::Gfx, 10))
+        );
+        assert_eq!(
+            wait_for_writer(Q::Compute, [10, 8], [0, 0], Some(u64::MAX), None),
+            wait_for(Q::Compute, [10, 8], [0, 0], true)
+        );
+    }
+
+    #[test]
+    fn writer_zero_needs_only_order() {
+        assert_eq!(
+            wait_for_writer(Q::Compute, [10, 8], [3, 0], Some(0), None),
+            Some((Q::Gfx, 3))
+        );
+    }
+
+    #[test]
+    fn writer_on_the_other_queue_is_waited_up_to_it() {
+        assert_eq!(
+            wait_for_writer(Q::Compute, [10, 8], [0, 0], Some(6), Some([true, false])),
+            Some((Q::Gfx, 6))
+        );
+        assert_eq!(
+            wait_for_writer(Q::Compute, [10, 8], [0, 0], Some(6), None),
+            Some((Q::Gfx, 6))
+        );
+    }
+
+    #[test]
+    fn writer_only_on_the_first_queue_needs_nothing() {
+        assert_eq!(
+            wait_for_writer(Q::Gfx, [10, 8], [0, 0], Some(6), Some([true, false])),
+            None
+        );
+    }
+
+    #[test]
+    fn writer_and_own_take_the_later() {
+        assert_eq!(
+            wait_for_writer(Q::Gfx, [10, 8], [0, 7], Some(5), Some([false, true])),
+            Some((Q::Compute, 7))
+        );
     }
 
     #[test]

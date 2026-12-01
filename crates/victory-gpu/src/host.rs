@@ -80,7 +80,16 @@ struct ComputeSide {
     /// Per title queue, the last submission number that executed lists on each
     /// host queue [Gfx, Compute].
     touched: Mutex<std::collections::HashMap<usize, [u64; 2]>>,
+    /// F2-4: per recent submission number, whether it ran lists on [Gfx, Compute].
+    worked: Mutex<std::collections::VecDeque<(u64, [bool; 2])>>,
     serial: bool,
+}
+
+impl ComputeSide {
+    fn worked_of(&self, seq: u64) -> Option<[bool; 2]> {
+        let w = self.worked.lock().unwrap_or_else(|e| e.into_inner());
+        w.binary_search_by_key(&seq, |&(s, _)| s).ok().map(|i| w[i].1)
+    }
 }
 
 // SAFETY: D3D12 devices, queues, fences and descriptor heaps are
@@ -99,6 +108,12 @@ pub(crate) fn compute_queue_on() -> bool {
     compute_queue_mode() != segments::Mode::Off
 }
 
+/// F2-4: `VICTORY_COMPUTE_WAITS=writer` waits for a value's writer only.
+pub(crate) fn writer_waits() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VICTORY_COMPUTE_WAITS").is_ok_and(|v| v == "writer"))
+}
+
 /// Why a compute list went on as a graphics list (F2-2, §4.5).
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Demote {
@@ -108,8 +123,8 @@ pub(crate) enum Demote {
 }
 
 /// Per frame line (`late_line`), with the compute queue.
-pub(crate) static COMPUTE_STATS: [std::sync::atomic::AtomicU64; 12] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 12];
+pub(crate) static COMPUTE_STATS: [std::sync::atomic::AtomicU64; 18] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 18];
 const CS_SUBMISSIONS: usize = 0;
 const CS_WITH_COMPUTE: usize = 1;
 const CS_SEGMENTS: usize = 2;
@@ -120,6 +135,12 @@ const CS_PRESENT: usize = 6;
 const CS_DEMOTED: usize = 7; // + Demote as usize: 7 plane, 8 rt/ds, 9 draw
 const CS_REBINDS: usize = 10;
 const CS_COMPUTE_LISTS: usize = 11;
+const CS_WRITER_KNOWN: usize = 12;
+const CS_NO_WAIT: usize = 13;
+const CS_SLACK: usize = 14;
+const CS_G_ON_C: usize = 15;
+const CS_C_ON_G: usize = 16;
+const CS_PRELUDE_FIRST: usize = 17;
 
 /// A draw state's binding was made again after its list went on as a graphics list (`crate::draw::State::bind`).
 pub(crate) fn note_rebind() {
@@ -134,6 +155,8 @@ pub(crate) fn note_rebind() {
 pub(crate) struct Origin {
     pub(crate) queue: usize,
     pub(crate) cross: bool,
+    /// With cross: the submission that writes what was waited for (F2-4; 0 none needed, u64::MAX unknown).
+    pub(crate) writer: u64,
 }
 
 /// Host objects the title let go of while a submission may still use them
@@ -966,6 +989,7 @@ fn create() -> windows::core::Result<Host> {
                 handoff_values: Mutex::new([0; 2]),
                 last_work: Default::default(),
                 touched: Mutex::new(Default::default()),
+                worked: Mutex::new(Default::default()),
                 serial: compute_queue_mode() == segments::Mode::Serial,
             };
             tracing::info!(mode = ?compute_queue_mode(), "the title's compute lists run on a compute queue of the host (VICTORY_COMPUTE_QUEUE)");
@@ -3071,6 +3095,33 @@ pub(crate) fn late_met_known(wait: &crate::list::ValueWait) -> Option<bool> {
     None
 }
 
+/// F2-4: the submission number (its `Flight::fence`) whose bottom-of-pipe
+/// write meets `wait`: Some(0) if memory, or a flight being landed (done on
+/// the card), meets it; Some(n) the first flight in the air whose write
+/// does; None if none is known to.
+pub(crate) fn late_writer(wait: &crate::list::ValueWait) -> Option<u64> {
+    if wait.met() {
+        return Some(0);
+    }
+    let (address, bytes) = wait.place();
+    let meets = |at: usize, what: &crate::queue::Written, n: usize| {
+        matches!(what, crate::queue::Written::Value(v) if at == address && n >= bytes && wait.holds_for(*v))
+    };
+    let line = line();
+    if line.in_hand.iter().any(|(at, what, n)| meets(*at, what, *n)) {
+        return Some(0);
+    }
+    let mut flight = 0;
+    for item in &line.line {
+        match item {
+            Late::Run(f) => flight = f.fence,
+            Late::Write(at, what, n) if meets(*at, what, *n) => return Some(flight),
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Settles the flights in the air, if any ([`Host::settle`]), for reason
 /// `why` (one of the `WHY_` places). Not from inside a submission.
 pub(crate) fn settle_now(why: usize) {
@@ -3339,11 +3390,12 @@ fn late_line(frames: f64) {
     #[cfg(feature = "diagnostics")]
     log_blame(frames);
     if host().is_some_and(Host::has_compute) {
-        let s: [f64; 12] =
+        let s: [f64; 18] =
             std::array::from_fn(|i| COMPUTE_STATS[i].swap(0, Ordering::Relaxed) as f64 / frames);
         tracing::info!(
-            "compute queue per frame: submissions {:.1} with compute work {:.1}, compute lists {:.1}, segments {:.1}, handoffs {:.1}, cross waits {:.1}, order waits {:.1}, present waits {:.1}, demoted lists {:.2} (plane passes {:.2}, rt/ds {:.2}, draws {:.2}), rebinds {:.2}",
-            s[0], s[1], s[11], s[2], s[3], s[4], s[5], s[6], s[7] + s[8] + s[9], s[7], s[8], s[9], s[10]
+            "compute queue per frame: submissions {:.1} with compute work {:.1}, compute lists {:.1}, segments {:.1}, handoffs {:.1}, cross waits {:.1}, order waits {:.1}, present waits {:.1}, demoted lists {:.2} (plane passes {:.2}, rt/ds {:.2}, draws {:.2}), rebinds {:.2}; F2-4 (VICTORY_COMPUTE_WAITS={}): writer known {:.1}, no wait needed {:.1}, slack {:.1} submissions, waits g<-c {:.1} c<-g {:.1}, compute behind a gfx prelude {:.1}",
+            s[0], s[1], s[11], s[2], s[3], s[4], s[5], s[6], s[7] + s[8] + s[9], s[7], s[8], s[9], s[10],
+            if writer_waits() { "writer" } else { "all" }, s[12], s[13], s[14], s[15], s[16], s[17]
         );
     }
 }
@@ -3918,6 +3970,20 @@ impl Host {
         };
         if let Some(c) = &self.compute {
             let w = segments::worked(&ops);
+            {
+                let mut worked = c.worked.lock().unwrap_or_else(|e| e.into_inner());
+                worked.push_back((seq, w));
+                while worked.len() > 4096 {
+                    worked.pop_front();
+                }
+            }
+            for op in &ops {
+                match op {
+                    Op::Wait { on: Q::Gfx, fence: F::Main(Q::Compute), .. } => COMPUTE_STATS[CS_G_ON_C].fetch_add(1, Ordering::Relaxed),
+                    Op::Wait { on: Q::Compute, fence: F::Main(Q::Gfx), .. } => COMPUTE_STATS[CS_C_ON_G].fetch_add(1, Ordering::Relaxed),
+                    _ => 0,
+                };
+            }
             COMPUTE_STATS[CS_SUBMISSIONS].fetch_add(1, Ordering::Relaxed);
             if w[Q::Compute.index()] {
                 COMPUTE_STATS[CS_WITH_COMPUTE].fetch_add(1, Ordering::Relaxed);
@@ -3971,7 +4037,29 @@ impl Host {
             .get(&o.queue)
             .copied()
             .unwrap_or([0; 2]);
-        segments::wait_for(first, global, own, o.cross)
+        if kinds.first() == Some(&Q::Gfx) && kinds.contains(&Q::Compute) {
+            COMPUTE_STATS[CS_PRELUDE_FIRST].fetch_add(1, Ordering::Relaxed);
+        }
+        let cross = o.cross.then_some(o.writer);
+        let worked = match cross {
+            Some(w) if w != 0 && w != u64::MAX => c.worked_of(w),
+            _ => None,
+        };
+        let by_writer = segments::wait_for_writer(first, global, own, cross, worked);
+        if o.cross && o.writer != u64::MAX {
+            COMPUTE_STATS[CS_WRITER_KNOWN].fetch_add(1, Ordering::Relaxed);
+            if by_writer.is_none() {
+                COMPUTE_STATS[CS_NO_WAIT].fetch_add(1, Ordering::Relaxed);
+            }
+            let all = global[first.other().index()];
+            let need = by_writer.map_or(0, |(_, v)| v);
+            COMPUTE_STATS[CS_SLACK].fetch_add(all.saturating_sub(need), Ordering::Relaxed);
+        }
+        if writer_waits() {
+            by_writer
+        } else {
+            segments::wait_for(first, global, own, o.cross)
+        }
     }
 
     /// The card's clock ([`CARD_CLOCK_US`]), made at the first send.
@@ -4317,7 +4405,7 @@ impl Host {
     fn execute_own(&self, list: &HostList) -> u64 {
         late_threads();
         let Some((submitted, sent)) =
-            self.submit(&[list], &[], true, Some(Origin { queue: 0, cross: true }))
+            self.submit(&[list], &[], true, Some(Origin { queue: 0, cross: true, writer: u64::MAX }))
         else {
             return 0;
         };
