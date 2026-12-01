@@ -33,7 +33,7 @@ mod tiled;
 pub(crate) mod sub {
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    pub(crate) const N: usize = 24;
+    pub(crate) const N: usize = 29;
     pub(crate) const EI_PRE: usize = 0;
     pub(crate) const EI_FIND: usize = 1;
     pub(crate) const EI_CLAMP: usize = 2;
@@ -58,6 +58,11 @@ pub(crate) mod sub {
     pub(crate) const RT_MISS: usize = 21;
     pub(crate) const RT_UAV: usize = 22;
     pub(crate) const RT_READY: usize = 23;
+    pub(crate) const ET_SKIP: usize = 24;
+    pub(crate) const ET_GATE: usize = 25;
+    pub(crate) const ET_PASS: usize = 26;
+    pub(crate) const ET_SOURCES: usize = 27;
+    pub(crate) const BI_FIRST: usize = 28;
 
     pub(crate) const NAMES: [&str; N] = [
         "indirect: checks + host pipeline",
@@ -84,6 +89,11 @@ pub(crate) mod sub {
         "record_tables: scan() miss (whole walk, includes the two below)",
         "record_tables: scan() miss: buffer UAV views (view + table_readable)",
         "record_tables: scan() miss: table_readable of non-buffer views",
+        "early_textures: non-bake return",
+        "early_textures: bake gate (view_heap + texture_news)",
+        "early_textures: bake heap_textures pass",
+        "early_textures: bring_bake_sources",
+        "bind: first-draw-of-frame heap_textures",
     ];
 
     thread_local! {
@@ -1904,7 +1914,11 @@ impl State {
             if FRAME.load(Ordering::Relaxed) != frame
                 && FRAME.swap(frame, Ordering::Relaxed) != frame
             {
+                #[cfg(feature = "diagnostics")]
+                let mut first_lap = sub::Lap::new();
                 self.heap_textures(list, canon.heap(), canon.host);
+                #[cfg(feature = "diagnostics")]
+                first_lap.mark(sub::BI_FIRST);
             }
         }
         #[cfg(feature = "diagnostics")]
@@ -3269,12 +3283,21 @@ impl State {
         if compute || (early_ms == 0 && bake_ms == 0) {
             return;
         }
+        #[cfg(feature = "diagnostics")]
+        let mut lap = sub::Lap::new();
         let is_bake = bake_ms > 0 && p.stages.iter().any(|s| s.shader.bake);
         static FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
         // The milliseconds this frame's bake draws have taken so far: a
         // frame has several, and together they get `bake_ms`.
         static BAKED_MS: AtomicU64 = AtomicU64::new(0);
         let frame = crate::frame::current();
+        // Not a bake and the frame's first look was already taken: what
+        // follows would only load atomics and return at `budget.is_none()`.
+        if !is_bake && FRAME.load(Ordering::Relaxed) == frame {
+            #[cfg(feature = "diagnostics")]
+            lap.mark(sub::ET_SKIP);
+            return;
+        }
         let first = FRAME.load(Ordering::Relaxed) != frame
             && FRAME.swap(frame, Ordering::Relaxed) != frame;
         if first {
@@ -3289,6 +3312,8 @@ impl State {
             None
         };
         if budget.is_none() && !is_bake {
+            #[cfg(feature = "diagnostics")]
+            lap.mark(sub::ET_SKIP);
             return;
         }
         let (heap, host) = self.view_heap();
@@ -3300,6 +3325,8 @@ impl State {
                 noted || BAKE_SERVED.load(Ordering::Relaxed) != writes + 1
             }
         });
+        #[cfg(feature = "diagnostics")]
+        lap.mark(sub::ET_GATE);
         let began = crate::clock::Instant::now();
         crate::texture::BAKING.set(bake);
         if let Some(budget) = budget {
@@ -3321,12 +3348,16 @@ impl State {
             self.heap_textures(list, heap, host);
             PASS_BUDGET.set(None);
         }
+        #[cfg(feature = "diagnostics")]
+        lap.mark(sub::ET_PASS);
         // Whatever the pass got to: the slots this very draw picks from are
         // what title memory holds.
         crate::texture::BAKING.set(is_bake);
         if is_bake && let Some(n) = self.bring_bake_sources(list, p, heap, host) {
             note_bake_sources(frame, n);
         }
+        #[cfg(feature = "diagnostics")]
+        lap.mark(sub::ET_SOURCES);
         crate::texture::BAKING.set(false);
         if is_bake {
             BAKED_MS.fetch_add(began.elapsed().as_millis() as u64, Ordering::Relaxed);
