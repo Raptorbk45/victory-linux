@@ -442,6 +442,7 @@ pub(crate) fn line(frames: f64) {
                     words_per
                 );
             }
+            crate::draw::sub::line(frames);
         }
     }
 }
@@ -1080,6 +1081,7 @@ fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool)
                 }
             }
         }
+        crate::draw::sub::flush();
     }
     (calls, closed)
 }
