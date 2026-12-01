@@ -361,3 +361,33 @@ bloquean: el `copy_mb` ya bajó 6×, y el cuello ya es la GPU.
 `VICTORY_UM=1` + el driver parcheado de `.scratch/victory-xmem/deps/mesa-inst` (VK_DRIVER_FILES)
 + el `d3d12core.dll` parcheado + `RADV_PERFTEST=nosam`. El source parcheado de RADV/vkd3d está
 en `.scratch/victory-xmem/` (build de su `setup.sh`).
+
+## Port de nuestras mejoras de RAZDA a VIctory-xmem limpio (2026-12-01)
+
+### Contexto
+VIctory-xmem (lobomfz, `37bb30f`) tiene el **zero-copy nativo (~33 fps)**, pero le faltan
+nuestras tolerancias para la 12GB/5600X. Se portaron 5 mejoras de RAZDA `best-cpu` a la branch
+`port-razda` de xmem (pusheada a `Raptorbk45/victory-linux` como `xmem-port-razda`).
+
+### Los 5 ports
+| # | mejora | commit xmem | estado |
+|---|---|---|---|
+| 1 | advisor "WHAT LIMITS FPS" en el HUD | `ca45a30` | ✅ adaptado a su panel |
+| 2 | `VICTORY_TEXTURE_MAX_SIZE` (#506) | `535c14e` | ✅ extiende el `over_cap` que xmem ya tenía |
+| 3 | thread affinity single-CCD (5600X) | `27197b3` | ✅ adaptado (`cores.rs`, `kernel.rs`) |
+| 4 | `VICTORY_WC_KEEP_STORES` | `0c77f15` | ✅ solo el switch; xmem ya tiene `Shadow.changes_only` |
+| 5 | OOM / close recovery | `9f2752d` | ⚠️ **parcial** (solo la recuperación; el merge entero no) |
+
+### Detalle del 5 (parcial, documentado)
+Portado: recuperación en `HostList::close` ante `E_OUTOFMEMORY` (reintenta tras reclaim, resetea
+allocator+lista si sigue). **Quedó afuera** (documentado en `runs/claude-razda-to-xmem.md`):
+presión por commit/Shared-GPU, pool RTV/DSV (`CpuViews`), `should_retire`, `release_heap`,
+`MEM_RESET` y otros. xmem tiene su propio manejo de VRAM/residency (los PRs #40/#41), así que el
+merge entero sería redundante/conflictivo.
+
+### Build
+`./build.sh` de xmem → **verde** (`Finished release` 1m 09s).
+
+### Cómo probarlo
+El branch `xmem-port-razda` + el setup de xmem (`./setup.sh` ya buildeado) + `./run.sh play`.
+Con el zero-copy nativo de xmem + nuestras 5 mejoras encima.
