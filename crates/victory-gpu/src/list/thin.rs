@@ -173,6 +173,11 @@ static BACKS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 /// recordings let go of in the middle.
 static CHUNKS: AtomicU64 = AtomicU64::new(0);
 static STATS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+/// Per op, since the last line: [calls, nanoseconds, words] (diagnostics).
+#[cfg(feature = "diagnostics")]
+const N_OPS: usize = COPY_TEXTURE as usize + 1;
+#[cfg(feature = "diagnostics")]
+static OPS: [[AtomicU64; 3]; N_OPS] = [const { [const { AtomicU64::new(0) }; 3] }; N_OPS];
 
 fn held<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -392,6 +397,53 @@ pub(crate) fn line(frames: f64) {
         CHUNKS.swap(0, Relaxed) as f64 / frames,
         s[3]
     );
+    #[cfg(feature = "diagnostics")]
+    {
+        let mut rows: Vec<(usize, u64, u64, u64)> = OPS
+            .iter()
+            .enumerate()
+            .map(|(k, p)| {
+                (
+                    k,
+                    p[0].swap(0, Relaxed),
+                    p[1].swap(0, Relaxed),
+                    p[2].swap(0, Relaxed),
+                )
+            })
+            .filter(|&(_, calls, _, _)| calls != 0)
+            .collect();
+        let total: u64 = rows.iter().map(|&(_, _, ns, _)| ns).sum();
+        if total != 0 {
+            let total_ms = total as f64 / frames / 1e6;
+            let stats_ms = s[1] / 1000.0;
+            tracing::info!(
+                "thin ops: {} distinct, {:.1} ms/frame summed vs {:.1} ms in STATS (should be close)",
+                rows.len(),
+                total_ms,
+                stats_ms
+            );
+            rows.sort_unstable_by(|a, b| b.2.cmp(&a.2));
+            for (rank, &(k, calls, ns, words)) in rows.iter().take(15).enumerate() {
+                let name = op_name(k);
+                let calls_per = calls as f64 / frames;
+                let ms = ns as f64 / frames / 1e6;
+                let share = ns as f64 / total as f64 * 100.0;
+                let nsper = ns as f64 / calls as f64;
+                let words_per = words as f64 / calls as f64;
+                tracing::info!(
+                    "thin op #{} {}: {:.0} calls/frame, {:.2} ms/frame ({:.1}% of {:.1} ms), {:.0} ns/call, {:.1} words/call",
+                    rank + 1,
+                    name,
+                    calls_per,
+                    ms,
+                    share,
+                    total_ms,
+                    nsper,
+                    words_per
+                );
+            }
+        }
+    }
 }
 
 #[inline]
@@ -461,6 +513,8 @@ macro_rules! plain {
         #[allow(clippy::upper_case_acronyms, non_camel_case_types)]
         #[repr(u64)]
         enum Plain { $($op),* , END }
+        #[cfg(feature = "diagnostics")]
+        const PLAIN_NAMES: &[&str] = &[$(stringify!($op)),*];
         $(extern "system" fn $name(this: This $(, $a: $t)*) {
             front(this).put(Plain::$op as u64, &[$(Word::word($a)),*]);
         })*
@@ -532,6 +586,40 @@ const TARGETS: u64 = after(13);
 const CLEAR_RTV: u64 = after(14);
 const CLEAR_DSV: u64 = after(15);
 const COPY_TEXTURE: u64 = after(16);
+
+#[cfg(feature = "diagnostics")]
+const _: () = assert!(PLAIN_NAMES.len() == Plain::END as usize);
+#[cfg(feature = "diagnostics")]
+const _: () = assert!(COPY_TEXTURE == after(16));
+
+#[cfg(feature = "diagnostics")]
+fn op_name(op: usize) -> &'static str {
+    const OTHER: [&str; 17] = [
+        "RESET",
+        "CLOSE",
+        "UPLOAD",
+        "BARRIER",
+        "BARRIER_GROUPS",
+        "VIEWPORTS",
+        "SCISSORS",
+        "BLEND_FACTOR",
+        "HEAPS",
+        "COMPUTE_CONSTANTS",
+        "GRAPHICS_CONSTANTS",
+        "INDEX_BUFFER",
+        "VERTEX_BUFFERS",
+        "TARGETS",
+        "CLEAR_RTV",
+        "CLEAR_DSV",
+        "COPY_TEXTURE",
+    ];
+    let end = Plain::END as usize;
+    if op < end {
+        PLAIN_NAMES[op]
+    } else {
+        OTHER.get(op - end).copied().unwrap_or("?")
+    }
+}
 
 /// The bytes of `count` things at `items` (none if null).
 fn bytes_of<'a, T>(items: *const T, count: usize) -> &'a [u8] {
@@ -839,11 +927,29 @@ extern "system" fn copy_texture_region_x(
 fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool) {
     let (mut i, mut calls, mut closed) = (0, 0, false);
     let mut skip = left();
+    #[cfg(feature = "diagnostics")]
+    let mut prof = [[0u64; 3]; N_OPS];
+    #[cfg(feature = "diagnostics")]
+    let mut last: Option<(usize, crate::clock::Instant)> = None;
     while i < stream.len() {
         let (op, len) = (stream[i] & 0xffff, (stream[i] >> 16) as usize);
         let w = &stream[i + 1..i + 1 + len];
         i += 1 + len;
         calls += 1;
+        #[cfg(feature = "diagnostics")]
+        {
+            let now = crate::clock::Instant::now();
+            if let Some((prev, t0)) = last {
+                if let Some(p) = prof.get_mut(prev) {
+                    p[1] += now.duration_since(t0).as_nanos() as u64;
+                }
+            }
+            if let Some(p) = prof.get_mut(op as usize) {
+                p[0] += 1;
+                p[2] += 1 + len as u64;
+            }
+            last = Some((op as usize, now));
+        }
         if calls % 64 == 0 {
             skip = left();
         }
@@ -957,6 +1063,21 @@ fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool)
                 );
             }
             _ => {}
+        }
+    }
+    #[cfg(feature = "diagnostics")]
+    {
+        if let Some((prev, t0)) = last.take() {
+            if let Some(p) = prof.get_mut(prev) {
+                p[1] += crate::clock::Instant::now().duration_since(t0).as_nanos() as u64;
+            }
+        }
+        for (k, p) in prof.iter().enumerate() {
+            if p[0] != 0 {
+                for (j, &v) in p.iter().enumerate() {
+                    OPS[k][j].fetch_add(v, Relaxed);
+                }
+            }
         }
     }
     (calls, closed)
