@@ -67,7 +67,8 @@ pub(crate) struct Shadow {
     window: bool,
     /// Of a copy with two sides: only the dwords the title changed go up,
     /// not the pages it wrote whole. What shaders stored on the card's side
-    /// beside them stays ([`by_address`], [`Shadow::keep_stores`]).
+    /// beside them stays ([`by_address`], [`Shadow::keep_stores`])
+    /// (`VICTORY_WC_KEEP_STORES=0` turns it off).
     changes_only: std::sync::atomic::AtomicBool,
     /// With `crate::inplace`: not a copy at all. `buffer` is placed in a
     /// heap opened on the title memory itself, so shaders read and write
@@ -916,6 +917,22 @@ unsafe impl Send for Shadow {}
 // SAFETY: as above.
 unsafe impl Sync for Shadow {}
 
+/// `VICTORY_WC_KEEP_STORES` (default on; `0` turns it off): copies the card keeps
+/// ranges of send up only the dwords the title changed (`Shadow::changes_only`), so
+/// what shaders stored on the card's side beside them stays. Off, the pages the CPU
+/// wrote go up whole, over whatever shaders wrote there. After RAZDA's switch of the
+/// same name (its `wc::keep_stores`).
+fn keep_stores_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("VICTORY_WC_KEEP_STORES").map_or(true, |v| v.trim() != "0");
+        if !on {
+            tracing::info!("VICTORY_WC_KEEP_STORES=0: copies the card keeps send up whole pages, not only the dwords the title changed");
+        }
+        on
+    })
+}
+
 impl Shadow {
     /// The host GPU address of a title address inside the buffer.
     pub(crate) fn gpu(&self, address: u64) -> u64 {
@@ -1379,7 +1396,9 @@ impl Shadow {
     /// Shaders store in it what is not declared: from here on only the dwords
     /// the title changes go up.
     pub(crate) fn keep_stores(&self) {
-        self.changes_only.store(true, Ordering::Relaxed);
+        if keep_stores_on() {
+            self.changes_only.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Offsets `[from, to)` go up again whole, as the CPU's side has them.
@@ -1798,7 +1817,7 @@ fn two_sided(start: u64, len: u64, by_address: bool) -> Option<Arc<Shadow>> {
     let gpu = unsafe { buffer.GetGPUVirtualAddress() };
     let mut shadow = Shadow::new(buffer, data, gpu, start, len);
     shadow.window = by_address;
-    shadow.changes_only = by_address.into();
+    shadow.changes_only = (by_address && keep_stores_on()).into();
     shadow.card = Some(Card {
         staging,
         dirty: Mutex::default(),
