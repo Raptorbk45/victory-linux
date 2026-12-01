@@ -391,3 +391,33 @@ merge entero sería redundante/conflictivo.
 ### Cómo probarlo
 El branch `xmem-port-razda` + el setup de xmem (`./setup.sh` ya buildeado) + `./run.sh play`.
 Con el zero-copy nativo de xmem + nuestras 5 mejoras encima.
+
+## Sesión nocturna de optimización (2026-12-01) — THIN + GPU
+
+### El descubrimiento grande
+El cuello del THIN **NO es el indirect clamp**. El per-op profile + el sub-profile (con el diag
+instrumentado en `cc7fb6d`/`80d1e6e`) mostraron que el clamp corre **~128 veces/frame** (el batch),
+no 5.014. Los ~5.014 EXECUTE_INDIRECT caen en el hit del batch (sin clamp). El costo real está en
+**el estado por draw/dispatch**: `record_tables`/`scan` (65.8ms diag), `prepare/bind` del indirect
+(53.3ms) y `bind + planes_due` del dispatch (33.9ms). El `ExecuteIndirect` en sí es sólo ~16ms.
+
+### Lo portado/optimizado (rama `port-razda`, pusheado a `xmem-port-razda`)
+- El **per-op profile** (gated por diagnostics) + el **sub-profile** de las fases.
+- **`record_tables`/`scan`**: cache de las buffer-UAV views repetidas de una lista + no atomic swap
+  por draw (`7905b7e`, `c302d93`).
+- **`early_textures`** fast-return para draws no-bake (`ad65c36`).
+- **`user_data`**: skip de `Set*Root32BitConstants` si los dwords ya están en la lista (`2e636bc`).
+- **`ExecuteIndirect`**: firma de comando cacheada por referencia (sin AddRef/Release por call)
+  (`7701241`).
+- **El #45** (mesh 1-D: `(n,0,0)` → `(n,1,1)`) — arregla la arena negra (`3079586`).
+
+### El resultado
+- **El THIN bajó de 123-147ms a 92-135ms (all threads)** (~25%) — real.
+- **El fps quedó en ~21** — el GPU (gpu_wait ~15-18ms) + el título son los que mandan el frame.
+- La Mesa del #44 (el page-pool tally) se probó y **se revirtió**: invalidaba el cache de 94234
+  pipelines (un recompile de 2-3h) por un gain de VRAM que no es nuestro cuello.
+
+### Lecciones
+- El sub-profile del diag es la herramienta: el diag NO infla (1.5ms de 192ms).
+- Las optimizaciones del THIN son reales pero el fps está GPU-bound; para mover el fps hay que
+  bajar el GPU (el render + los reads PCIe), no el CPU.
