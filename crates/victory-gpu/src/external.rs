@@ -62,6 +62,9 @@ pub fn finish_submitted() {
 /// dispatch.
 pub fn record<R>(list: This, f: impl FnOnce(&Recording<'_>) -> R) -> Option<R> {
     let list = crate::list::thin::for_external(list)?;
+    if let Some(h) = crate::list::host_list(list) {
+        h.need_graphics(crate::host::Demote::Draw);
+    }
     let mut out = None;
     crate::list::with_state(list, |host, state| {
         #[cfg(feature = "diagnostics")]

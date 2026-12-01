@@ -214,7 +214,7 @@ mod tests {
             let mut submitted = host.submitted.lock().unwrap_or_else(|e| e.into_inner());
             *submitted += 1;
             let lists = [Some(ahead), Some(behind)];
-            host.plan_and_send(&lists, &[Q::Gfx; 2], &[], false, None, *submitted)
+            host.plan_and_send(&lists, &[Q::Gfx; 2], &[], false, None, *submitted, None)
                 .unwrap();
             host.wait_all(*submitted, host.event).unwrap();
         }

@@ -492,12 +492,26 @@ impl<W: Work> Lane<W> {
 
 type Recordings = std::sync::Arc<[std::sync::Arc<crate::list::thin::Recording>]>;
 
+/// F2-2 (§4.4.2): title queues whose next submission waits for everything sent
+/// to the other host queue: a value wait of theirs passed without its value in
+/// memory (met by a flight, or forced at a present).
+static CROSS: Mutex<crate::segments::Marks> = Mutex::new(crate::segments::Marks::new());
+fn cross_mark(queue: usize) {
+    if crate::host::compute_queue_on() {
+        CROSS.lock().unwrap_or_else(|e| e.into_inner()).mark(queue);
+    }
+}
+fn cross_take(queue: usize) -> bool {
+    crate::host::compute_queue_on() && CROSS.lock().unwrap_or_else(|e| e.into_inner()).take(queue)
+}
+
 /// What the title's queues put in the line.
 enum Job {
     /// The queue waits for the fence (its address) to reach the value.
     Wait(usize, u64),
-    /// A part of a submission waits for a memory value.
-    Value(crate::list::ValueWait),
+    /// A part of a submission waits for a memory value; the title queue (its
+    /// address) it belongs to.
+    Value(usize, crate::list::ValueWait),
     /// A submission, or a part of one: the lists' host sides and the order
     /// they run in.
     Run(usize, Vec<crate::list::Detached>, Vec<usize>),
@@ -541,7 +555,7 @@ impl Work for Job {
     fn ask(&self) -> Option<Ask> {
         match self {
             &Job::Wait(fence, value) => Some(Ask::Wait(fence, value)),
-            Job::Value(wait) => Some(Ask::Value(*wait)),
+            Job::Value(_, wait) => Some(Ask::Value(*wait)),
             Job::Lists(_, lists) => Some(Ask::Lists(lists.clone())),
             _ => None,
         }
@@ -584,7 +598,7 @@ impl Work for Job {
     fn raises(&self) -> bool {
         // (Without the switch no mark is taken: the memory is not read.)
         match self {
-            Job::Value(wait) => wait.met(),
+            Job::Value(_, wait) => wait.met(),
             _ => true,
         }
     }
@@ -623,14 +637,17 @@ impl Work for Job {
             _ => return Err(next),
         };
         let hosts = || lists.1.iter().map(|&i| lists.0[i].host());
+        let mut cross = false;
         match &next {
-            Job::Value(wait) => {
-                let met = wait.met()
+            Job::Value(_, wait) => {
+                let in_memory = wait.met();
+                let met = in_memory
                     || crate::host::late_met_known(wait) == Some(true)
                     || hosts().any(|list| crate::host::will_meet(list, wait));
                 if !met {
                     return Err(next);
                 }
+                cross = !in_memory;
             }
             &Job::Wait(fence, value) => {
                 if crate::fence::completed(fence as This) < value
@@ -675,6 +692,9 @@ impl Work for Job {
             _ => {}
         }
         *self = Job::Joined(queue, lists, order, parts, signals);
+        if cross {
+            cross_mark(queue);
+        }
         Ok(run)
     }
 
@@ -698,21 +718,32 @@ impl Work for Job {
         }
         match self {
             // (A folded one is unfolded, never done.)
-            Job::Wait(..) | Job::Value(..) | Job::Lists(..) => {}
+            Job::Wait(..) | Job::Lists(..) => {}
+            Job::Value(queue, wait) => {
+                if !wait.met() {
+                    cross_mark(queue);
+                }
+            }
             Job::Run(queue, lists, order) => {
-                let _ = queue;
+                let origin = crate::host::Origin {
+                    queue,
+                    cross: cross_take(queue),
+                };
                 #[cfg(feature = "diagnostics")]
                 crate::capture::op(queue, || {
                     format!("RUN submission of {} lists (its thread's)", order.len())
                 });
                 match crate::host::host() {
-                    Some(host) => host.execute_late(lists, order),
+                    Some(host) => host.execute_late(lists, order, origin),
                     None => drop(lists),
                 }
                 QUEUED.fetch_sub(1, Relaxed);
             }
             Job::Joined(queue, lists, order, parts, signals) => {
-                let _ = queue;
+                let origin = crate::host::Origin {
+                    queue,
+                    cross: cross_take(queue),
+                };
                 #[cfg(feature = "diagnostics")]
                 crate::capture::op(queue, || {
                     format!(
@@ -722,7 +753,7 @@ impl Work for Job {
                     )
                 });
                 match crate::host::host() {
-                    Some(host) => host.execute_parts(lists, order, &parts),
+                    Some(host) => host.execute_parts(lists, order, &parts, origin),
                     None => drop(lists),
                 }
                 // (A part that had no list is one all the same.)
@@ -979,7 +1010,7 @@ fn jobs_of(this: This, lists: &[This]) -> Vec<Job> {
                 }
                 part += 1;
             }
-            jobs.extend(waits.into_iter().map(Job::Value));
+            jobs.extend(waits.into_iter().map(|w| Job::Value(queue, w)));
             jobs.push(Job::Run(queue, taken, order));
         }
     }

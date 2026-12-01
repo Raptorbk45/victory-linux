@@ -150,6 +150,45 @@ pub(crate) fn plan(p: &Plan, handoff: &mut [u64; 2]) -> Vec<Op> {
     ops
 }
 
+/// The wait before a submission whose first list runs on `first` (§4.4):
+/// everything sent to the other queue — by anyone (`cross`: a value wait
+/// passed without its value in memory, or a present) or by the same title
+/// queue (`own`: a title queue runs in order). None if nothing was sent there.
+pub(crate) fn wait_for(first: Q, global: [u64; 2], own: [u64; 2], cross: bool) -> Option<(Q, u64)> {
+    let o = first.other();
+    let v = if cross { global[o.index()] } else { own[o.index()] };
+    (v > 0).then_some((o, v))
+}
+
+/// The queues a plan executes lists on: [Gfx, Compute].
+pub(crate) fn worked(ops: &[Op]) -> [bool; 2] {
+    let mut w = [false; 2];
+    for op in ops {
+        if let Op::Exec { on, .. } = op {
+            w[on.index()] = true;
+        }
+    }
+    w
+}
+
+/// Title queues (by address) marked to wait for the other host queue at
+/// their next submission (`queue/behind.rs`).
+pub(crate) struct Marks(Vec<usize>);
+
+impl Marks {
+    pub(crate) const fn new() -> Self { Marks(Vec::new()) }
+    pub(crate) fn mark(&mut self, queue: usize) {
+        if !self.0.contains(&queue) { self.0.push(queue); }
+    }
+    /// Whether `queue` was marked; the mark goes.
+    pub(crate) fn take(&mut self, queue: usize) -> bool {
+        match self.0.iter().position(|&q| q == queue) {
+            Some(at) => { self.0.swap_remove(at); true }
+            None => false,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -430,5 +469,112 @@ mod tests {
         );
         assert_eq!(mode_of(Some("1")), Mode::On);
         assert_eq!(mode_of(Some("serial")), Mode::Serial);
+    }
+
+    #[test]
+    fn wait_for_picks_the_other_queue_and_cross_or_own() {
+        assert_eq!(wait_for(Q::Gfx, [5, 7], [0, 2], true), Some((Q::Compute, 7)));
+        assert_eq!(wait_for(Q::Gfx, [5, 7], [0, 2], false), Some((Q::Compute, 2)));
+        assert_eq!(wait_for(Q::Compute, [5, 7], [3, 0], false), Some((Q::Gfx, 3)));
+        assert_eq!(wait_for(Q::Compute, [0, 7], [0, 0], true), None);
+    }
+
+    #[test]
+    fn worked_names_the_queues_with_an_exec() {
+        let ops = planned(&[Q::Gfx, Q::Compute], &[], true);
+        assert_eq!(worked(&ops), [true, true]);
+        let ops = planned(&[Q::Gfx], &[], true);
+        assert_eq!(worked(&ops), [true, false]);
+    }
+
+    #[test]
+    fn marks_take_once() {
+        let mut marks = Marks::new();
+        marks.mark(1);
+        marks.mark(1);
+        assert!(marks.take(1));
+        assert!(!marks.take(1));
+        marks.mark(1);
+        marks.mark(2);
+        assert!(marks.take(2));
+        assert!(marks.take(1));
+    }
+
+    #[test]
+    fn round_trip_hands_off_both_ways() {
+        let p = Plan {
+            kinds: &[Q::Gfx, Q::Compute, Q::Compute, Q::Gfx],
+            cuts: &[],
+            gfx_ahead: false,
+            cross: None,
+            serial: None,
+            seq: 9,
+            compute: true,
+        };
+        let mut handoff = [0u64; 2];
+        let ops = plan(&p, &mut handoff);
+        assert_eq!(
+            ops,
+            vec![
+                exec(Q::Gfx, 0, 1),
+                sig(Q::Gfx, F::Handoff(Q::Gfx), 1),
+                wait(Q::Compute, F::Handoff(Q::Gfx), 1),
+                exec(Q::Compute, 1, 3),
+                sig(Q::Compute, F::Handoff(Q::Compute), 1),
+                wait(Q::Gfx, F::Handoff(Q::Compute), 1),
+                exec(Q::Gfx, 3, 4),
+                main_sig(Q::Gfx, 9),
+                main_sig(Q::Compute, 9),
+            ]
+        );
+        assert_eq!(handoff, [1, 1]);
+    }
+
+    #[test]
+    fn compute_alone_waits_for_its_orders() {
+        let cross = wait_for(Q::Compute, [0, 0], [3, 0], false);
+        let p = Plan {
+            kinds: &[Q::Compute],
+            cuts: &[],
+            gfx_ahead: false,
+            cross,
+            serial: None,
+            seq: 5,
+            compute: true,
+        };
+        let ops = plan(&p, &mut [0; 2]);
+        assert_eq!(
+            ops,
+            vec![
+                wait(Q::Compute, F::Main(Q::Gfx), 3),
+                exec(Q::Compute, 0, 1),
+                main_sig(Q::Gfx, 5),
+                main_sig(Q::Compute, 5),
+            ]
+        );
+    }
+
+    #[test]
+    fn present_waits_for_the_compute_sent() {
+        let cross = wait_for(Q::Gfx, [10, 8], [0, 0], true);
+        let p = Plan {
+            kinds: &[Q::Gfx],
+            cuts: &[],
+            gfx_ahead: false,
+            cross,
+            serial: None,
+            seq: 5,
+            compute: true,
+        };
+        let ops = plan(&p, &mut [0; 2]);
+        assert_eq!(
+            ops,
+            vec![
+                wait(Q::Gfx, F::Main(Q::Compute), 8),
+                exec(Q::Gfx, 0, 1),
+                main_sig(Q::Gfx, 5),
+                main_sig(Q::Compute, 5),
+            ]
+        );
     }
 }

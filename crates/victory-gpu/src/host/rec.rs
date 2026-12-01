@@ -10,10 +10,15 @@
 //! 79.5 (2,490 calls joined, 1,619 of them a texture's state change after
 //! its upload followed by the next texture's aliasing).
 
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicBool,
+    Ordering::{Acquire, Relaxed, Release},
+};
+use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
+
+use crate::segments::Q;
 
 /// Barriers held. Their resources are borrowed: the list's states hold the
 /// textures (`HostList::transition`), and the title's barriers name what
@@ -30,28 +35,54 @@ pub(crate) static STATS: [std::sync::atomic::AtomicU64; 2] =
 
 pub(crate) struct Rec {
     list: ID3D12GraphicsCommandList,
-    precise: std::sync::OnceLock<Option<ID3D12GraphicsCommandList7>>,
+    precise: OnceLock<Option<ID3D12GraphicsCommandList7>>,
     any: AtomicBool,
     held: Mutex<Held>,
+    /// F2-2: a compute list's continuation on the graphics queue, made at
+    /// its first need (`HostList::need_graphics`), kept for the list's next
+    /// recordings.
+    tail: OnceLock<ID3D12GraphicsCommandList>,
+    precise_tail: OnceLock<Option<ID3D12GraphicsCommandList7>>,
+    /// This recording goes to `tail`; cleared by `undemote` at the list's
+    /// reset.
+    demoted: AtomicBool,
+    /// `list` is a COMPUTE list.
+    compute: bool,
 }
 
 impl Rec {
-    pub(crate) fn new(list: ID3D12GraphicsCommandList) -> Self {
+    pub(crate) fn new(list: ID3D12GraphicsCommandList, compute: bool) -> Self {
         Self {
             list,
-            precise: std::sync::OnceLock::new(),
+            precise: OnceLock::new(),
             any: AtomicBool::new(false),
             held: Mutex::new(Held(Vec::new())),
+            tail: OnceLock::new(),
+            precise_tail: OnceLock::new(),
+            demoted: AtomicBool::new(false),
+            compute,
+        }
+    }
+
+    fn active(&self) -> &ID3D12GraphicsCommandList {
+        if self.demoted.load(Acquire) && let Some(tail) = self.tail.get() {
+            tail
+        } else {
+            &self.list
         }
     }
 
     pub(crate) fn precise(&self) -> Option<&ID3D12GraphicsCommandList7> {
         use windows::core::Interface;
-        let list = self
-            .precise
+        let (cell, list) = if self.demoted.load(Acquire) && let Some(tail) = self.tail.get() {
+            (&self.precise_tail, tail)
+        } else {
+            (&self.precise, &self.list)
+        };
+        let list = cell
             .get_or_init(|| {
                 if crate::waits::precise() {
-                    self.list.cast().ok()
+                    list.cast().ok()
                 } else {
                     None
                 }
@@ -76,7 +107,7 @@ impl Rec {
             self.flush();
         }
         // SAFETY: the caller's.
-        unsafe { self.list.ResourceBarrier(barriers) };
+        unsafe { self.active().ResourceBarrier(barriers) };
         // A resource whose state changes again: what is held goes first, so
         // that no call holds two changes of one resource.
         // SAFETY: a plain copy of the descriptions; nothing is released
@@ -92,9 +123,52 @@ impl Rec {
         }
         // SAFETY: the barriers were asked for on this open list, in order;
         // their resources are alive (`Held`).
-        unsafe { self.list.ResourceBarrier(&held.0) };
+        unsafe { self.active().ResourceBarrier(&held.0) };
         held.0.clear();
         STATS[1].fetch_add(1, Relaxed);
+    }
+
+    /// What is held goes to the list, if anything is.
+    pub(crate) fn flush_held(&self) {
+        if self.any.load(Relaxed) {
+            self.flush();
+        }
+    }
+
+    /// The COMPUTE list, without following a continuation.
+    pub(crate) fn first(&self) -> &ID3D12GraphicsCommandList {
+        &self.list
+    }
+
+    pub(crate) fn tail(&self) -> Option<&ID3D12GraphicsCommandList> {
+        self.tail.get()
+    }
+
+    pub(crate) fn set_tail(&self, t: ID3D12GraphicsCommandList) {
+        let _ = self.tail.set(t);
+    }
+
+    pub(crate) fn demoted(&self) -> bool {
+        self.demoted.load(Acquire)
+    }
+
+    pub(crate) fn set_demoted(&self) {
+        debug_assert!(self.compute && self.tail.get().is_some());
+        self.demoted.store(true, Release);
+    }
+
+    pub(crate) fn undemote(&self) {
+        self.demoted.store(false, Release);
+    }
+
+    /// The D3D12 lists of this recording and the host queue each runs on.
+    pub(crate) fn command_lists(&self) -> Vec<(Q, Option<ID3D12CommandList>)> {
+        use windows::core::Interface;
+        let first = (if self.compute { Q::Compute } else { Q::Gfx }, self.list.cast().ok());
+        match self.tail.get() {
+            Some(tail) if self.demoted() => vec![first, (Q::Gfx, tail.cast().ok())],
+            _ => vec![first],
+        }
     }
 }
 
@@ -106,7 +180,7 @@ impl std::ops::Deref for Rec {
         if self.any.load(Relaxed) {
             self.flush();
         }
-        &self.list
+        self.active()
     }
 }
 

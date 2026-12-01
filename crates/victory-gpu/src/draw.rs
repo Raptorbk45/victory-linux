@@ -1431,6 +1431,7 @@ impl State {
     /// descriptors as they are now, not as they were when the title set
     /// the targets (a descriptor rewritten in between names another view).
     pub(crate) fn replay(&mut self, list: &HostList) {
+        list.replayed();
         self.reflection_miss = None;
         self.vertex_set = None;
         self.index_set = None;
@@ -1902,6 +1903,21 @@ impl State {
         true
     }
 
+    /// [`State::bind_once`]. If binding made a compute list go on as a graphics
+    /// list (F2-2 `HostList::need_graphics`: a render target or depth texture
+    /// changed state), what it set went to the compute part: everything is set
+    /// again on the graphics part.
+    pub(crate) fn bind(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
+        let was = list.list.demoted();
+        let bound = self.bind_once(list, p, compute);
+        if was || !list.list.demoted() {
+            return bound;
+        }
+        crate::host::note_rebind();
+        self.replay(list);
+        self.bind_once(list, p, compute)
+    }
+
     /// A descriptor a shader reads through a table: its host slot made if
     /// it changed, constant data copied, textures made readable.
     /// What draws and dispatches share: heaps, our root signature, the
@@ -1909,7 +1925,7 @@ impl State {
     /// descriptors its tables hold.
     /// False if the draw or dispatch must not run: a root SRV it reads
     /// could not be given a view.
-    pub(crate) fn bind(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
+    pub(crate) fn bind_once(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
         #[cfg(feature = "diagnostics")]
         let mut lap = sub::Lap::new();
         #[cfg(feature = "diagnostics")]

@@ -160,7 +160,12 @@ pub(crate) fn with_state(
     let started = crate::clock::Instant::now();
     // SAFETY: the title passes one of our lists.
     let state = unsafe { &(*this.cast::<List>()).state };
-    f(list, &mut state.lock().unwrap_or_else(|e| e.into_inner()));
+    let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+    // F2-2: the list went on as a graphics list: the title's state, again.
+    if list.wants_replay() {
+        state.replay(list);
+    }
+    f(list, &mut state);
     #[cfg(feature = "diagnostics")]
     crate::copystat::recorded(started);
 }
@@ -173,6 +178,22 @@ pub(crate) fn host_list<'a>(this: This) -> Option<&'a crate::host::HostList> {
     }
     // SAFETY: the title passes one of our lists.
     unsafe { (*this.cast::<List>()).host.as_ref() }
+}
+
+/// Whether a title list of `kind` records into a COMPUTE host list (F2-2):
+/// compute lists, with the host's compute queue.
+#[cfg(windows)]
+pub(crate) fn compute_kind(kind: u32) -> bool {
+    kind == 2 && crate::host::host().is_some_and(crate::host::Host::has_compute)
+}
+
+/// D3 (F2-2 §4.5): a graphics command of the title's is about to be recorded:
+/// a compute host list goes on as a graphics list first.
+#[cfg(windows)]
+fn graphics_here(this: This) {
+    if let Some(list) = host_list(this) {
+        list.need_graphics(crate::host::Demote::Draw);
+    }
 }
 
 /// The host side of a submitted list, taken from it: a queue that waits
@@ -218,7 +239,8 @@ unsafe impl Send for Idle {}
 /// four in ten a budget and an argument buffer (run 61: "104 host lists
 /// made 21.2 ms" a frame, and the graphics kernel's time to free them).
 #[cfg(windows)]
-static IDLE: std::sync::Mutex<(Vec<Idle>, u64)> = std::sync::Mutex::new((Vec::new(), 0));
+static IDLE: [std::sync::Mutex<(Vec<Idle>, u64)>; 2] =
+    [const { std::sync::Mutex::new((Vec::new(), 0)) }; 2];
 
 /// The most host lists kept idle (128 were too few: flights land several at a
 /// time, so lists were thrown away and others made in the same frame, with
@@ -233,16 +255,20 @@ pub(crate) static TRIMMED_LISTS: std::sync::atomic::AtomicU64 =
 
 #[cfg(windows)]
 pub(crate) fn idle_pool() -> (u64, u64) {
-    let idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
-    (idle.0.len() as u64, idle.1)
+    IDLE.iter().fold((0, 0), |(n, bytes), pool| {
+        let idle = pool.lock().unwrap_or_else(|e| e.into_inner());
+        (n + idle.0.len() as u64, bytes + idle.1)
+    })
 }
 
 /// A host list open for recording: one that has run, as a title's list is
 /// after its reset, or a new one.
 #[cfg(windows)]
-fn fresh_list() -> Option<crate::host::HostList> {
+fn fresh_list(compute: bool) -> Option<crate::host::HostList> {
     let idle = {
-        let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut idle = IDLE[usize::from(compute)]
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let taken = idle.0.pop();
         if let Some(Idle(_, bytes, _)) = &taken {
             idle.1 -= bytes;
@@ -251,7 +277,7 @@ fn fresh_list() -> Option<crate::host::HostList> {
     };
     match idle {
         Some(Idle(list, _, _)) => Some(list),
-        None => crate::host::host().and_then(|h| h.new_list().ok()),
+        None => crate::host::host().and_then(|h| h.new_list_of(compute).ok()),
     }
 }
 
@@ -262,7 +288,7 @@ fn detach_host(list: &mut List) -> Option<crate::host::HostList> {
     {
         return Some(recorded);
     }
-    let empty = fresh_list()?;
+    let empty = fresh_list(compute_kind(list.kind))?;
     empty.close();
     if list.borrow_recording {
         Some(empty)
@@ -289,32 +315,46 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
         // The descriptor slots and the upload memory its commands named.
         drop(_state);
         drop(_uploads);
-        if !ran.contains(&i)
-            || IDLE.lock().unwrap_or_else(|e| e.into_inner()).0.len() >= IDLE_MOST.0
-        {
+        if !ran.contains(&i) {
             continue;
         }
-        // As the title's reset does: what the list kept for its commands
-        // goes, its allocators stay.
-        host.reset();
-        let bytes = host.scratch_kept();
-        let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
-        if idle.0.len() < IDLE_MOST.0 && idle.1 + bytes <= IDLE_MOST.1 {
-            let now = crate::host::now_ms();
-            idle.0.push(Idle(host, bytes, now));
-            idle.1 += bytes;
-            let secs = crate::host::ALLOCATOR_TRIM;
-            let n = idle
-                .0
-                .iter()
-                .take_while(|i| now.saturating_sub(i.2) > secs * 1000)
-                .count();
-            let gone: Vec<Idle> = idle.0.drain(..n).collect();
-            idle.1 -= gone.iter().map(|i| i.1).sum::<u64>();
-            TRIMMED_LISTS.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
-            drop(idle);
-            drop(gone);
-        }
+        keep_idle(host);
+    }
+}
+
+/// Resets and keeps a host list that has run, in the pool of its kind.
+#[cfg(windows)]
+fn keep_idle(host: crate::host::HostList) {
+    let index = usize::from(host.compute);
+    if IDLE[index]
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .0
+        .len()
+        >= IDLE_MOST.0
+    {
+        return;
+    }
+    // As the title's reset does: what the list kept for its commands
+    // goes, its allocators stay.
+    host.reset();
+    let bytes = host.scratch_kept();
+    let mut idle = IDLE[index].lock().unwrap_or_else(|e| e.into_inner());
+    if idle.0.len() < IDLE_MOST.0 && idle.1 + bytes <= IDLE_MOST.1 {
+        let now = crate::host::now_ms();
+        idle.0.push(Idle(host, bytes, now));
+        idle.1 += bytes;
+        let secs = crate::host::ALLOCATOR_TRIM;
+        let n = idle
+            .0
+            .iter()
+            .take_while(|i| now.saturating_sub(i.2) > secs * 1000)
+            .count();
+        let gone: Vec<Idle> = idle.0.drain(..n).collect();
+        idle.1 -= gone.iter().map(|i| i.1).sum::<u64>();
+        TRIMMED_LISTS.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+        drop(idle);
+        drop(gone);
     }
 }
 
@@ -350,7 +390,7 @@ fn cut(this: This, wait: ValueWait) {
         list.gate.push(wait);
         return;
     }
-    let Some(fresh) = fresh_list() else {
+    let Some(fresh) = fresh_list(current.compute && !current.list.demoted()) else {
         // shortcut: without a new host list the wait stands before the part
         // it was recorded in.
         static ONCE: std::sync::Once = std::sync::Once::new();
@@ -627,7 +667,7 @@ fn boxed(kind: u32, pipeline: This, thin: bool) -> Box<List> {
         #[cfg(windows)]
         host: crate::host::host()
             .filter(|_| !thin)
-            .and_then(|h| match h.new_list() {
+            .and_then(|h| match h.new_list_of(compute_kind(kind)) {
                 Ok(list) => Some(list),
                 Err(e) => {
                     tracing::warn!(error = %e, "no host command list");
@@ -707,8 +747,15 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
         let list = unsafe { &mut *this.cast_mut().cast::<List>() };
         list.earlier.clear();
         list.gate.clear();
-        if list.borrow_recording && list.host.is_none() {
-            list.host = fresh_list();
+        // F2-2: a list of ours reused for another kind (`thin::back_list`), or the
+        // compute queue: the host list of the kind it records now.
+        let want = compute_kind(list.kind);
+        let swapped = list.host.as_ref().is_some_and(|h| h.compute != want);
+        if swapped && let Some(old) = list.host.take() {
+            keep_idle(old);
+        }
+        if (swapped || list.borrow_recording) && list.host.is_none() {
+            list.host = fresh_list(want);
             if list.host.is_none() {
                 crate::host::fail(format_args!("no command list for the next recording"));
             }
@@ -716,11 +763,12 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .reset(pipeline);
-        } else {
-            with_state(this, |host, state| {
-                host.reset();
-                state.reset(pipeline);
-            });
+        } else if let Some(host) = list.host.as_ref() {
+            host.reset();
+            list.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .reset(pipeline);
         }
     }
     crate::pipeline::bound(pipeline);
@@ -1320,6 +1368,7 @@ extern "system" fn resolve(
             crate::resource::host_resource(src),
         )
     {
+        list.need_graphics(crate::host::Demote::Draw);
         use windows::Win32::Foundation::RECT;
         use windows::Win32::Graphics::Direct3D12::{
             D3D12_RESOLVE_MODE_AVERAGE, ID3D12GraphicsCommandList1,
@@ -1397,6 +1446,7 @@ extern "system" fn clear_rtv(
         else {
             return;
         };
+        list.need_graphics(crate::host::Demote::Draw);
         let (Some(texture), Some(host)) = (
             crate::resource::host_resource(record.resource),
             crate::host::host(),
@@ -1452,6 +1502,7 @@ extern "system" fn clear_dsv(
         else {
             return;
         };
+        list.need_graphics(crate::host::Demote::Draw);
         let (Some(texture), Some(host)) = (
             crate::resource::host_resource(record.resource),
             crate::host::host(),
@@ -1833,6 +1884,7 @@ mod state {
         };
         // SAFETY: the title passes a handle or null.
         let depth = unsafe { depth.as_ref() }.copied().unwrap_or(0);
+        super::graphics_here(this);
         with_state(this, |list, s| s.set_targets(list, &handles, depth));
     }
     pub(super) extern "system" fn draw(
@@ -1843,6 +1895,7 @@ mod state {
         first_instance: u32,
     ) {
         super::count_draw();
+        super::graphics_here(this);
         with_state(this, |list, s| {
             s.draw(list, vertices, instances, first, first_instance)
         });
@@ -1859,6 +1912,7 @@ mod state {
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| tracing::warn!(x, y, z, "a mesh dispatch with y or z groups"));
         }
+        super::graphics_here(this);
         with_state(this, |list, s| s.dispatch_mesh(list, x));
     }
     /// `DispatchMeshX(x, flags, indirect arguments, payload)`.
@@ -1877,6 +1931,7 @@ mod state {
             ONCE.call_once(|| tracing::warn!("indirect mesh dispatches dropped"));
             return;
         }
+        super::graphics_here(this);
         with_state(this, |list, s| s.dispatch_mesh(list, x));
     }
     pub(super) extern "system" fn draw_indexed(
@@ -1888,6 +1943,7 @@ mod state {
         first_instance: u32,
     ) {
         super::count_draw();
+        super::graphics_here(this);
         with_state(this, |list, s| {
             s.draw_indexed(list, indices, instances, first, base, first_instance)
         });
@@ -2041,6 +2097,9 @@ extern "system" fn execute_indirect(
         } else {
             *kind
         };
+        if kind != DISPATCH {
+            graphics_here(this);
+        }
         with_state(this, |list, s| {
             ran = s.execute_indirect(list, (kind, stride, max), address, counter);
         });
