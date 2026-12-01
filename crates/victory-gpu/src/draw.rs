@@ -292,13 +292,18 @@ static IN_PLACE_RANGES: std::sync::Mutex<std::collections::BTreeMap<u64, [u64; 3
 fn in_place_indirect(arguments: u64, kind: u32) {
     IN_PLACE_INDIRECT[0].fetch_add(1, Ordering::Relaxed);
     IN_PLACE_INDIRECT[1].fetch_add(u64::from(true), Ordering::Relaxed);
-    let slot = match kind {
-        2 => 1,
-        10 => 2,
-        _ => 0,
-    };
-    let mut ranges = IN_PLACE_RANGES.lock().unwrap_or_else(|e| e.into_inner());
-    ranges.entry(arguments >> 20).or_default()[slot] += 1;
+    #[cfg(feature = "diagnostics")]
+    {
+        let slot = match kind {
+            2 => 1,
+            10 => 2,
+            _ => 0,
+        };
+        let mut ranges = IN_PLACE_RANGES.lock().unwrap_or_else(|e| e.into_inner());
+        ranges.entry(arguments >> 20).or_default()[slot] += 1;
+    }
+    #[cfg(not(feature = "diagnostics"))]
+    let _ = (arguments, kind);
 }
 
 /// With the frame line: indirect executions with arguments in place per
