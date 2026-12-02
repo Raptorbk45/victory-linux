@@ -576,3 +576,29 @@ EXE=/home/emilianolx/victorylinux/.scratch/target-spin/x86_64-pc-windows-msvc/re
 ### Lo que queda
 - **Los hitches de 562 ms** (`worst_ms` del `stats: second`) — el nuevo blanco.
 - **El FSR4**: revisar la implementación del upstream (el fable) vs la nuestra.
+
+## La config final del giro + el page mover (2026-12-02)
+
+### La config que mejor anda (los resultados que gustaron)
+```sh
+EXE=/home/emilianolx/victorylinux/.scratch/target-spin/x86_64-pc-windows-msvc/release/victory.exe
+./run.sh play VICTORY_FRAME_INTERVAL_MS=0 VICTORY_TITLE_CARD_MB=3072 VICTORY_SPLIT=1 \
+  VICTORY_BVH_HARDWARE=0 VICTORY_PAGES=1
+```
+
+- **`VICTORY_FRAME_INTERVAL_MS=0`** — sin cap (el fps real).
+- **`VICTORY_TITLE_CARD_MB=3072`** — el cuarto del título.
+- **`VICTORY_SPLIT=1`** — el split (el issue #14).
+- **`VICTORY_BVH_HARDWARE=0`** — el RT off (el the the).
+- **`VICTORY_PAGES=1`** — el page mover: **libera las páginas** (la VRAM del título 3.053 → **144 MB**).
+- El exe: **`target-spin`** (el fix del `pull` adaptativo del fable).
+
+### Los resultados
+- **24 fps en el tiroteo con Jason** (la escena más pesada).
+- El giro: el `copy_ms` 24 → 11, el `preparing` 31 → 22.6 (el fix del `pull`).
+- El page mover **libera las páginas** — el hitch de 562 ms mejora al dejar cuarto para las texturas del bake.
+- El leak de los wines: 19 GB liberados (MemAvailable 16 → 24 GB).
+
+### Los pendientes
+- **El hitch de 562 ms** (el "decoration bake": el `18.561 queued`/el `slow texture refresh 37 ms`).
+- **El FSR4**: la revisión (el fable) del upstream vs el nuestro.
