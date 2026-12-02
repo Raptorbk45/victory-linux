@@ -507,12 +507,41 @@ fn card_memory(memory: &MemoryProperties) -> Option<(u32, u64)> {
         );
         return None;
     }
-    Some((
-        kind as u32,
-        reached
+    let room = match title_card_asked() {
+        Some(asked) => asked.min(reached),
+        None => reached
             .saturating_sub(CARD_KEPT_FOR_HOST)
             .max(CARD_FOR_TITLE_AT_LEAST),
-    ))
+    };
+    Some((kind as u32, room))
+}
+
+/// `VICTORY_TITLE_CARD_MB`: the card's memory that title memory may take,
+/// in MiB, in place of the card less [`CARD_KEPT_FOR_HOST`] (never under
+/// [`CARD_FOR_TITLE_AT_LEAST`]). On a card of 12 GiB that rule leaves the
+/// floor, 1 GiB, and the title's write-combined memory stays in the PC's
+/// memory. 0 keeps all title memory off the card.
+fn title_card_asked() -> Option<u64> {
+    std::env::var("VICTORY_TITLE_CARD_MB")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(|mb| mb.saturating_mul(1 << 20))
+}
+
+/// `VICTORY_SPLIT=1`: no pool of pages starts on the card whole, not the
+/// title's write-combined ones either; its pages go up one by one as the
+/// card reads them ([`residency`]). Only with a driver that moves pages.
+fn split() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_SPLIT").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!(
+                "unified memory: VICTORY_SPLIT=1, pools of pages start in the PC's memory; only pages the card reads go up"
+            );
+        }
+        on
+    })
 }
 
 fn load() -> Option<Um> {
@@ -667,7 +696,38 @@ fn load() -> Option<Um> {
         card_mb_for_title = vram.map_or(0, |(_, room)| room >> 20),
         "unified memory: title graphics memory is the card driver's own, shown to the title where it asks"
     );
+    calibrate_reads(&um);
     Some(um)
+}
+
+/// Picks how the CPU reads title memory on the card (texture refreshes,
+/// copies of buffers): [`crate::safecopy::calibrate`] on 2 MiB of the
+/// card's memory, let go again.
+fn calibrate_reads(um: &Um) {
+    const BYTES: usize = 2 << 20;
+    let Some((kind, _)) = um.vram else {
+        return;
+    };
+    let Some((memory, window)) = um.memory_of(BYTES as u64, kind) else {
+        return;
+    };
+    // SAFETY: the mapping of the memory just made, ours alone until it is
+    // freed below.
+    let (plain, streaming) = unsafe {
+        std::ptr::write_bytes(window as *mut u8, 0x5a, BYTES);
+        crate::safecopy::calibrate(window as *const u8, BYTES)
+    };
+    unsafe { (um.free)(um.device, memory, std::ptr::null()) };
+    tracing::info!(
+        rep_movsb_mb_s = format_args!("{plain:.0}"),
+        streaming_mb_s = format_args!("{streaming:.0}"),
+        "unified memory: the CPU reads the card's memory by {}",
+        if streaming > plain {
+            "streaming loads"
+        } else {
+            "rep movsb"
+        }
+    );
 }
 
 fn get() -> Option<&'static Um> {
@@ -1070,7 +1130,7 @@ pub fn pool(bytes: u64, combined: bool, paged: bool) -> Option<(u32, usize)> {
     let um = get()?;
     let paged = paged && um.paging();
     let (memory, window, vram) = if paged {
-        let (window, card) = um.paged_memory(bytes, combined)?;
+        let (window, card) = um.paged_memory(bytes, combined && !split())?;
         (0, window, card)
     } else {
         um.memory(bytes, combined)?
@@ -1121,7 +1181,7 @@ pub fn pool_to_card(id: u32) -> Option<usize> {
     let bytes = pool.bytes;
     if pool.paged {
         residency::combined(id as usize);
-        if pool.card || !um.card_room(bytes) {
+        if pool.card || split() || !um.card_room(bytes) {
             return None;
         }
         drop(state);
@@ -1759,6 +1819,44 @@ pub(crate) fn panel_counts() -> (u64, u64, u64, u64) {
     )
 }
 
+/// `VICTORY_UM_CENSUS=1`, with the memory line: each pool's pages by who
+/// reaches them, for telling what of title memory belongs on the card.
+fn census_line() -> String {
+    use std::fmt::Write;
+    let pools = lazy::census();
+    let [big, big_mb] = residency::census_reset();
+    let mb = |pages: u64| (pages * K64 as u64) >> 20;
+    let mut text = String::new();
+    let mut all = [0u64; 8];
+    let state = get().map(Um::state);
+    for (id, n) in &pools {
+        let pool = state
+            .as_ref()
+            .and_then(|state| state.pools.get(*id))
+            .and_then(Option::as_ref);
+        let _ = write!(
+            text,
+            " {id}{}:{}",
+            if pool.is_some_and(|p| p.vram || p.card) {
+                "v"
+            } else {
+                ""
+            },
+            pool.map_or(0, |p| p.bytes >> 20),
+        );
+        for (k, &pages) in n.iter().enumerate() {
+            let _ = write!(text, "/{}", mb(pages));
+            all[k] += pages;
+        }
+    }
+    drop(state);
+    let all: Vec<String> = all.iter().map(|&pages| mb(pages).to_string()).collect();
+    format!(
+        "title memory census (MB), fields: mapped/shown to the card/at the title's address/read by us/used by the card since the last line/shown and neither/used and neither/used and read by us; all pools {}; {big} uses of 64 MiB or more ({big_mb} MiB) left out; pools as id (v: starts on the card):size/fields:{text}",
+        all.join("/")
+    )
+}
+
 pub(crate) fn line() -> Option<String> {
     get()?;
     static LAST: AtomicU64 = AtomicU64::new(0);
@@ -1784,8 +1882,11 @@ pub(crate) fn line() -> Option<String> {
     if let Some(line) = residency::line() {
         tracing::info!("{line}");
     }
+    if residency::census_on() {
+        tracing::info!("{}", census_line());
+    }
     Some(format!(
-        "unified memory: {} MB in RAM, {} MB in VRAM in {pools} pools shown at {views} places; {} maps, {} unmaps; on the card {} ({} refused); {} title buffers and windows in place, {} of 64 KiB or more left to copies; {} MiB streamed from VRAM; texture versions: {} MiB skipped, {} MiB read, {partial} partial updates, {misses} audit misses",
+        "unified memory: {} MB in RAM, {} MB in VRAM in {pools} pools shown at {views} places; {} maps, {} unmaps; on the card {} ({} refused); {} title buffers and windows in place, {} of 64 KiB or more left to copies; {} MiB streamed from VRAM, {} MiB copied back by the card ({:.1} s); texture versions: {} MiB skipped, {} MiB read, {partial} partial updates, {misses} audit misses",
         s[0] >> 20,
         s[1] >> 20,
         s[2],
@@ -1795,7 +1896,43 @@ pub(crate) fn line() -> Option<String> {
         s[6],
         s[7],
         VRAM_READ.load(Ordering::Relaxed) >> 20,
+        crate::pull::PULLED[0].load(Ordering::Relaxed) >> 20,
+        crate::pull::PULLED[1].load(Ordering::Relaxed) as f64 / 1e6,
         skipped >> 20,
         read >> 20
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How fast the processor reads the card's memory each way
+    /// ([`crate::safecopy::calibrate`], on 4 MiB of it), and which way
+    /// [`calibrate_reads`] picked when the driver was loaded (ignored: a
+    /// measurement on the card).
+    #[test]
+    #[ignore]
+    fn card_read_speed() {
+        const BYTES: usize = 4 << 20;
+        let Some(um) = get() else {
+            println!("no unified memory: not the RADV that setup.sh builds");
+            return;
+        };
+        let Some((kind, _)) = um.vram else {
+            println!("the card's memory is out of the processor's reach (resizable BAR off)");
+            return;
+        };
+        let (memory, window) = um.memory_of(BYTES as u64, kind).expect("card memory");
+        // SAFETY: the mapping of the memory just made, ours alone until it
+        // is freed below.
+        let (plain, streaming) = unsafe {
+            std::ptr::write_bytes(window as *mut u8, 0x5a, BYTES);
+            crate::safecopy::calibrate(window as *const u8, BYTES)
+        };
+        unsafe { (um.free)(um.device, memory, std::ptr::null()) };
+        println!(
+            "the card's memory, four threads at once: rep movsb {plain:.0} MB/s, streaming loads {streaming:.0} MB/s"
+        );
+    }
 }

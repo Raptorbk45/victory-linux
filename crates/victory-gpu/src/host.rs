@@ -820,8 +820,8 @@ pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
 
 static HOST: OnceLock<Option<Host>> = OnceLock::new();
 
-/// The host GPU if it is made already.
-#[cfg(feature = "diagnostics")]
+/// The host GPU if it is made already (for what may run while it is made:
+/// `crate::pull::read`).
 pub(crate) fn made_host() -> Option<&'static Host> {
     HOST.get()?.as_ref()
 }
@@ -7513,10 +7513,18 @@ fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
         // SAFETY: the destination is mapped writable memory of `len` bytes;
         // a source page that is not there fails the copy.
         if len >= 64 && crate::um::touches_card(src as usize, len) {
+            // Read back by the card where it can: the processor reads its
+            // memory at a hundredth of the bus's speed.
+            if crate::pull::read(src as usize, dst, len) {
+                return true;
+            }
             let whole = unsafe { crate::safecopy::read_wc(dst, src, len) };
             if whole {
                 crate::um::VRAM_READ.fetch_add(len as u64, Ordering::Relaxed);
             }
+            // The pages read go down to the PC's memory, where the next
+            // read is a hundred times faster.
+            crate::um::residency::read_through(src as usize, len);
             return whole;
         }
         return unsafe { crate::safecopy::copy(dst, src, len) };

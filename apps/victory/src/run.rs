@@ -86,20 +86,29 @@ pub fn run(
     let image = if let Some(preset) = fsr {
         anyhow::ensure!(
             matches!(console, Console::SeriesX),
-            "FSR 4K requires Series X mode"
+            "FSR requires Series X mode"
         );
-        fsr_4k::prepare_fsr_4k(&mut prepared, preset)?;
+        // The output FSR upscales to: VICTORY_OUTPUT when set, else 3840x2160 (upstream #58).
+        let output = fsr_4k::requested_output()?;
+        fsr_4k::prepare_fsr(&mut prepared, preset, output)?;
         let dir = cfg.fidelityfx_dir.as_deref().context(
-            "FSR 4K requires amd_fidelityfx_upscaler_dx12.dll. Set VICTORY_FIDELITYFX_DIR or [paths].fidelityfx_dir to its folder.",
+            "FSR requires amd_fidelityfx_upscaler_dx12.dll. Set VICTORY_FIDELITYFX_DIR or [paths].fidelityfx_dir to its folder.",
         )?;
         // Select the provider before the first lookup builds the import registry.
         victory_hle::modules::fidelityfx::use_host_dir(dir)
             .map_err(anyhow::Error::msg)
             .with_context(|| format!("loading FSR 4.1 from {}", dir.display()))?;
+        let [width, height] = output;
+        let display_mode = format!("{width}x{height}");
+        let cache_mode = if output == fsr_4k::STOCK_OUTPUT {
+            "4k"
+        } else {
+            &display_mode
+        };
         // SAFETY: Windows supports setting the environment across threads.
         // No title code has run or queried DXGI yet.
-        unsafe { std::env::set_var("VICTORY_DISPLAY_MODE", "3840x2160") };
-        let cache = cfg.cache_subdir(&format!("images/fsr-{}-4k-sdr", preset.name()))?;
+        unsafe { std::env::set_var("VICTORY_DISPLAY_MODE", &display_mode) };
+        let cache = cfg.cache_subdir(&format!("images/fsr-{}-{cache_mode}-sdr", preset.name()))?;
         victory_loader::load(&prepared, &cache)?
     } else {
         victory_loader::load(&prepared, &images)?
@@ -281,10 +290,18 @@ pub fn run(
     // The output size and render scale (VICTORY_OUTPUT, VICTORY_RENDER_SCALE,
     // VICTORY_UPSCALER; each off without it).
     #[cfg(windows)]
-    if execute && fsr.is_none() {
+    if execute {
         let size = image.info().size_of_image as usize;
         // SAFETY: the image stays mapped and nothing of it has run yet.
-        unsafe { victory_loader::resolution::apply_asked(image.base(), size) };
+        unsafe {
+            if fsr.is_none() {
+                victory_loader::resolution::apply_asked(image.base(), size)
+            } else {
+                // The FSR presets set the output in the prepared image; only the
+                // interface plane (VICTORY_UI_PLANE=<w>x<h>) is applied here (upstream 3f7cddd).
+                victory_loader::resolution::apply_ui_plane(image.base(), size, (3840, 2160))
+            }
+        };
     }
     if !execute {
         println!("not executing (pass --execute to start the title)");
