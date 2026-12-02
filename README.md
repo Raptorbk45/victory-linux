@@ -34,6 +34,22 @@ echo 'GAME=/path/to/your/dump' > run.conf
 the Windows SDK and VIctory itself. It names any tool it misses.
 Saves, caches and logs stay in `local/`.
 
+## The cores and threads
+
+The translating threads are fixed in the code, not a setting. Set them for your
+processor in `crates/victory-gpu/src/list/thin.rs` (the `THREADS` constant, line
+42), and rebuild with `./build.sh`. The default is 12, measured best on a
+Ryzen 5 5600X (6C/12T): more translating threads made more 23 fps peaks there
+(commit `754cbb0`, 10 -> 12).
+
+At run time the code takes `min(your logical processors, THREADS)`, so a
+processor with fewer than 12 threads simply uses all of them. If the title's
+own recording threads are starved of CPU, lower `THREADS`; if the translating
+threads are the bottleneck and you have the cores, raise it (up to your count).
+
+The streaming threads are a setting: `VICTORY_DSTORAGE_WORKERS` (default: one
+per processor, 8 at most).
+
 The first `play` prepares every pipeline from your dump before the game opens:
 several minutes and about 6 GiB of cache. If you interrupt it, run `play` again
 and it resumes.
@@ -51,9 +67,11 @@ Settings go after the mode, or in `run.conf`:
 | `VICTORY_PAGES=0` | Title memory stays where it starts, RAM or card |
 | `VICTORY_TITLE_CARD_MB=3072` | The card's memory title memory may take, in MiB (default: the card less 12 GiB, at least 1 GiB) |
 | `VICTORY_SPLIT=1` | With page moving: no pool starts on the card whole, only pages the card reads go up. Off by default |
+| `VICTORY_WC_PARTS=1` | With page moving: pages the title has only in write-combined parts of its reservations (its constant ring) go to the card as the card reads them, whatever its CPU writes there. The `page residency` line says how many MB they are and how many are on the card. Off by default |
 | `VICTORY_UM_CENSUS=1` | A census line every 10 s: each pool's pages by who reaches them (card, title, us). Off by default |
 | `VICTORY_CARD_PULL=0` | The CPU reads title memory on the card itself (about 100 MB/s) instead of by the card's copies |
 | `VICTORY_CARD_PULL_BUSY_KB=1024` | While the card is busy with the game's lists, its own copies read back only reads of this many KiB or more and the CPU reads the rest (default 1024). `32`: every read of 32 KiB or more goes by the card's copies, as before |
+| `VICTORY_CARD_PULL_WAIT_MS=2000` | How long a read waits for one of the card's own copies before the CPU takes over for the rest of the run (default 2000, 10 to 10000) |
 | `VICTORY_PIPELINE_KICK=0` | A pipeline met for the first time starts at its first draw, as before, not when the title binds it in a list it is recording |
 | `VICTORY_PIPELINE_BOOST=0` | The workers make a pipeline the frame waits for at their lowest priority, as before |
 | `VICTORY_PIPELINE_WAIT_MS=500` | How long a frame's draws wait for pipelines met for the first time before they are dropped until made (default 500). Lower: shorter hitches, and what is new appears some frames late |
@@ -68,6 +86,8 @@ Settings go after the mode, or in `run.conf`:
 | `KEEP_FREE=4096` | MiB of RAM left to the rest of the system (default 8192); the game gets what is available less this, and stutters under 12 GiB |
 | `VICTORY_FSR_4K=performance` | FSR 4 to 4K, after `./setup.sh fsr4` |
 | `VICTORY_SKIP_BINK=1` | Skip the title's movies that play once (logos, intro); `all` skips the looping menu backgrounds too (they stay dark). Off by default |
+| `VICTORY_DSTORAGE_WORKERS=3` | How many threads unpack what the title streams in (default: one per processor, 8 at most) |
+| `VICTORY_DSTORAGE_PRIORITY=0` | Their priority, -2 to 2 (default -1, below normal) |
 | `MUTE=1` | No sound |
 
 ## Patches
