@@ -29,6 +29,38 @@ use windows::core::Interface;
 /// against the copy's 0.7. (With room for the card being busier in play.)
 pub(crate) const LEAST: usize = 32 << 10;
 
+/// KiB a read must have to go by a copy of the card's own while the card has
+/// lists of ours queued ([`crate::host::card_idle`] says it has not):
+/// `VICTORY_CARD_PULL_BUSY_KB`, 1024 unless set. A copy sent to a busy card
+/// comes back late: with title memory on the card whole (`VICTORY_PAGES=0`,
+/// 3 GB of it) the copies read 16 MiB in ten seconds of play and the reading
+/// threads waited 4.3 s for them, 15-29 ms a frame of the submitting thread
+/// (run r3-pages0, RX 7700 XT; 52 MiB took 0.5 s while the title loaded),
+/// where the processor reads that much through the BAR in under a
+/// millisecond a frame. Why the copy is late there is not known (its queue
+/// is not the lists'). 32 or less: every read of [`LEAST`] or more goes by a
+/// copy, as before.
+const BUSY_LEAST_KIB: usize = 1024;
+
+fn parse_busy_kib(value: Option<&str>) -> usize {
+    value
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(BUSY_LEAST_KIB)
+}
+
+/// [`BUSY_LEAST_KIB`] or what `VICTORY_CARD_PULL_BUSY_KB` asks, in bytes.
+fn busy_least() -> usize {
+    static BYTES: OnceLock<usize> = OnceLock::new();
+    *BYTES.get_or_init(|| {
+        let kib = parse_busy_kib(std::env::var("VICTORY_CARD_PULL_BUSY_KB").ok().as_deref());
+        tracing::info!(
+            kib,
+            "title memory on the card: while lists of ours are queued there, the card's own copies read only this many KiB or more at a time and the processor the rest (VICTORY_CARD_PULL_BUSY_KB)"
+        );
+        kib.saturating_mul(1024)
+    })
+}
+
 /// Size of the original copy and of the readback buffer for small reads.
 const PIECE: usize = 4 << 20;
 const BATCH: usize = 4 * PIECE;
@@ -68,6 +100,30 @@ static OFF: AtomicBool = AtomicBool::new(false);
 /// Since the start: bytes read by copies of the card, and their
 /// microseconds, waits included.
 pub(crate) static PULLED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// Since the last second's line (`stats: second`): copies of the card's
+/// waited for, their microseconds and bytes, and reads turned down as the
+/// card was busy ([`busy_least`]).
+static SECOND: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// Since the last second's line: reads of the card's memory by the
+/// processor (`crate::host::read`), their microseconds and bytes.
+static BY_PROCESSOR: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// A read of `len` bytes of the card's memory by the processor took `took`.
+pub(crate) fn by_processor(len: usize, took: std::time::Duration) {
+    BY_PROCESSOR[0].fetch_add(1, Ordering::Relaxed);
+    BY_PROCESSOR[1].fetch_add(took.as_micros() as u64, Ordering::Relaxed);
+    BY_PROCESSOR[2].fetch_add(len as u64, Ordering::Relaxed);
+}
+
+/// [`SECOND`] and [`BY_PROCESSOR`], taken (they start again at 0).
+pub(crate) fn second() -> ([u64; 4], [u64; 3]) {
+    (
+        [0, 1, 2, 3].map(|i| SECOND[i].swap(0, Ordering::Relaxed)),
+        [0, 1, 2].map(|i| BY_PROCESSOR[i].swap(0, Ordering::Relaxed)),
+    )
+}
 
 /// How fast the processor read the card's memory when unified memory was
 /// loaded (`crate::um`'s `calibrate_reads`, the faster of its two ways), in
@@ -411,6 +467,10 @@ pub(crate) fn read(src: usize, dst: *mut u8, len: usize) -> bool {
     if len < LEAST || !on() {
         return false;
     }
+    if len < busy_least() && !crate::host::card_idle() {
+        SECOND[3].fetch_add(1, Ordering::Relaxed);
+        return false;
+    }
     let Some(host) = crate::host::made_host() else {
         return false;
     };
@@ -452,6 +512,9 @@ pub(crate) fn read(src: usize, dst: *mut u8, len: usize) -> bool {
         PULLED[0].fetch_add(len as u64, Ordering::Relaxed);
         PULLED[1].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
     }
+    SECOND[0].fetch_add(1, Ordering::Relaxed);
+    SECOND[1].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+    SECOND[2].fetch_add(len as u64, Ordering::Relaxed);
     judge_copies();
     true
 }
@@ -583,6 +646,15 @@ mod tests {
         assert!(worth_it(75, 43));
         assert!(!worth_it(52, 43));
         assert!(worth_it(0, 0));
+    }
+
+    #[test]
+    fn busy_least_is_parsed() {
+        assert_eq!(parse_busy_kib(None), 1024);
+        assert_eq!(parse_busy_kib(Some("32")), 32);
+        assert_eq!(parse_busy_kib(Some(" 4096 ")), 4096);
+        assert_eq!(parse_busy_kib(Some("0")), 0);
+        assert_eq!(parse_busy_kib(Some("x")), 1024);
     }
 
     /// Title memory on the card read back by the card's copies holds what was
