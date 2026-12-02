@@ -450,3 +450,39 @@ El ALU es la **matemática real del juego** (la iluminación de consola). El tra
 que puede; el resto es inherente. Para bajar el GPU sin tocar la calidad no hay palanca en el
 traductor. Los 3 pases quedan (no hacen daño, build verde, tests OK — los 4 fallos del `cargo
 test` son pre-existentes y también fallan en el HEAD original).
+
+## Sesión de optimización de rendimiento (2026-12-01/02) — 6 fixes, 0 fps
+
+### Los 6 fixes y sus resultados (medidos en juego real, la escena de la ventana)
+| fix | commit | resultado |
+|---|---|---|
+| F2-1 (infra de colas) | 989d499 | seguro, **0 fps** |
+| F2-2 (compute a su cola) | 2e0bcb8 | enruta (8 envíos, ~1.500 dispatch/frame), **0 fps** |
+| F2-4 (writer waits) | 09de162 | ahorra 23 esperas/frame, **0 fps** |
+| M3 (contadores por cola) | 6ffa800 | el instrumento de medición |
+| F1 (barreras de las copias) | 9fb30b2 | narrow aplicado (60 whole → 62 narrow), **0 fps** |
+| VICTORY_PAGES=0 | — | **0 fps** |
+
+### El diagnóstico (el issue #14 del upstream + el RGP)
+- El frame ≈ **25 ms fijos + 4.5 ms por megapíxel** → a 720p el 85% no depende de la resolución.
+- El RGP: la **GPU idle 4.35%**, TODO en la cola de gráficos, la **cola de compute VACÍA**.
+- La ocupación: **25-40%**, con waves de vida larga (un draw de 4 waves = 42 µs) → **latency-bound**.
+- **Las barreras: 0.12% del frame** — no son el problema.
+- La causa: **la memoria del título vive en la RAM del sistema** (9.6 GB RAM vs 2.3 GB VRAM) → las lecturas por PCIe con coherencia.
+
+### El techo
+- El M3b: el compute **4.5 ms/frame (10%)**, la gráfica **27-31 ms (60-65%)**.
+- El cuello: **el render del juego** (5.000 draws, la iluminación, las 694 barreras del título).
+- El page mover (`VICTORY_PAGES`): los comentarios del issue #14 decían que mejoraba los lows en el open-world; **en nuestra escena, 0**.
+
+### El gamepad (lo que sí funcionó)
+- **El bridge UDP**: la Mac (pygame/SDL2) → el Linux (el uinput, el xpad virtual) — funciona.
+- **El mapping gamepad→teclas** (`gamepad_to_keys.py`) — el juego no soporta gamepad nativo.
+
+### Lo que quedó
+- La infraestructura del F2/el M3/los toggles (pusheada, el off por defecto = sin riesgo).
+- El diagnóstico completo (el RGP, el issue #14).
+- El gamepad por red.
+
+### La lección
+El emulador ya estaba optimizado en lo que controla (el zero-copy, el FSR 4, el THIN, el #45). **El cuello es el render del juego** — la escena de la consola con sus 5.000 draws y su iluminación. Los fix de rendimiento del emulador dieron 0; el techo de calidad completa es ~22 fps en este hardware.
