@@ -486,3 +486,37 @@ test` son pre-existentes y también fallan en el HEAD original).
 
 ### La lección
 El emulador ya estaba optimizado en lo que controla (el zero-copy, el FSR 4, el THIN, el #45). **El cuello es el render del juego** — la escena de la consola con sus 5.000 draws y su iluminación. Los fix de rendimiento del emulador dieron 0; el techo de calidad completa es ~22 fps en este hardware.
+
+## EL SPLIT FUNCIONÓ: 22 → 30 fps (el issue #14 era la causa) — 2026-12-02
+
+### El descubrimiento
+- El issue #14 del upstream (https://github.com/lobomfz/VIctory-xmem/issues/14): el **GPU-bound a baja ocupación** por la **memoria del título en la RAM** (el 93% del título en GTT, las lecturas por PCIe).
+- El análisis del fable (`runs/opus-issue14.md`, 271 líneas): **el page mover era CÓDIGO MUERTO** (el RADV instalado era anterior a los pools paginados), el **cuarto de la placa era el piso de 1024 MB** (de una de 12 GB), y el **pool grande (6.236 MB) iba siempre a RAM**.
+- El split: la **VRAM solo para los rangos que la GPU lee** (~2.5-3 GB), la RAM para el resto.
+
+### Los cambios
+1. **El patch del split** (`runs/issue14-split.diff`): `VICTORY_TITLE_CARD_MB` (el cuarto) + `VICTORY_SPLIT=1` (ningún pool arranca entero en la placa) + `VICTORY_UM_CENSUS` (el censo).
+2. **El RADV nuevo** (el page mover — `deps/mesa-inst` `abfe91f7`, el build del 1-dic 04:50): la residencia dinámica.
+3. **El fix del pop-in** (`runs/popin-pr93-on-issue14.diff` — el PR #93 del upstream portado): el modo "seen" pasa a opt-in (`VICTORY_PAGES_SEEN=1`), nuestras lecturas bajan la página, las de la GPU la suben.
+
+### Los resultados (medidos)
+- **El split (con el RADV viejo)**: el **22 → el 30 fps** (los picos de 30, el frame de 45 → 33 ms).
+- **El RADV nuevo + el page mover**: la residencia corre (`page residency: 2927 MB of 9330 MB on the card`), pero el pop-in (los `dxil-spirv: DXIL opcode 1447184438 out of range`).
+- **El fix del pop-in**: los gráficos arreglados, el **30 fps frecuente**, quedan **caídas a 14 fps** y algunos issues visuales menores.
+
+### Los comandos (el estado que funciona)
+```sh
+cd /home/emilianolx/victorylinux/.scratch/victory-xmem
+EXE=/home/emilianolx/victorylinux/.scratch/target-popin/x86_64-pc-windows-msvc/release/victory.exe \
+  ./run.sh play VICTORY_TITLE_CARD_MB=3072 VICTORY_SPLIT=1 VICTORY_BVH_HARDWARE=0
+```
+
+### Lo que falta
+- Las **caídas a 14 fps** (el streaming/la escena — a investigar).
+- Los issues visuales menores del RADV nuevo.
+- El `VICTORY_PAGES_SEEN`/el page mover fino.
+
+### Los archivos
+- `runs/issue14-split.diff` (el split), `runs/popin-pr93-on-issue14.diff` (el fix del pop-in).
+- `runs/opus-issue14.md` (el análisis del split), `runs/opus-dxil-spirv.md` (el análisis del pop-in).
+- El backup del RADV viejo: `/tmp/mesa-inst-backup/libvulkan_radeon.so.old`.
