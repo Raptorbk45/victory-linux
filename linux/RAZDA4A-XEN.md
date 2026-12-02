@@ -602,3 +602,12 @@ EXE=/home/emilianolx/victorylinux/.scratch/target-spin/x86_64-pc-windows-msvc/re
 ### Los pendientes
 - **El hitch de 562 ms** (el "decoration bake": el `18.561 queued`/el `slow texture refresh 37 ms`).
 - **El FSR4**: la revisión (el fable) del upstream vs el nuestro.
+
+## El VICTORY_TITLE_FPS=60 elimina los hitches de 2 s (2026-12-02)
+
+- **El fps neto del juego NO tenía límite interno de 30**: con el `VICTORY_TITLE_FPS=60` el avg sigue en **24.3** (el GPU-bound es real: `ms = 27.0 + 2.29 × draws/1000`).
+- **PERO el `worst_max` bajó de 2.020/2.527 ms a 166 ms** (el outlier de 2 s desapareció).
+- **La config final**: `VICTORY_FRAME_INTERVAL_MS=0 VICTORY_TITLE_CARD_MB=3072 VICTORY_SPLIT=1 VICTORY_BVH_HARDWARE=0 VICTORY_PAGES=1 VICTORY_FFX_SCALE=0.667 VICTORY_TITLE_FPS=60`.
+- **El fps neto**: 24.3 en el tiroteo de Jason / 30 en la ventana.
+- **El fix de los pipelines** (`23d9ce8`): los hitches >100 ms: **174 → 6 (-96%)**.
+- **RAZDA `dev`**: no trae código nuevo (lo confirmó el fable #2); Wave 14 rinde **17.8 fps** (nosotros 24-33 — estamos arriba).
