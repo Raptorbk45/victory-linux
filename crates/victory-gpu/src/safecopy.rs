@@ -156,6 +156,7 @@ unsafe fn through(dst: *mut u8, src: *const u8, len: usize) -> bool {
             Piece::Through(window) => {
                 read_through(n);
                 crate::um::residency::read_through(src as usize + done, n);
+                crate::um::residency::census_read(src as usize + done, n);
                 window
             }
             Piece::Hole => {
@@ -195,6 +196,7 @@ pub(crate) unsafe fn read_wc(dst: *mut u8, src: *const u8, len: usize) -> bool {
             Piece::Plain => src as usize + done,
             Piece::Through(window) => {
                 read_through(n);
+                crate::um::residency::census_read(src as usize + done, n);
                 window
             }
             Piece::Hole => {

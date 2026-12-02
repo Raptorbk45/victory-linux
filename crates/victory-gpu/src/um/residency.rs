@@ -153,6 +153,71 @@ static SAMPLING: AtomicBool = AtomicBool::new(false);
 static SEEN: [AtomicU64; 1 << 13] = [const { AtomicU64::new(0) }; 1 << 13];
 static ROUND: AtomicU64 = AtomicU64::new(0);
 static BUSY_TICKS: AtomicU64 = AtomicU64::new(0);
+static HOT: [AtomicU64; PAGES / 64] = [const { AtomicU64::new(0) }; PAGES / 64];
+static OURS: [AtomicU64; PAGES / 64] = [const { AtomicU64::new(0) }; PAGES / 64];
+static BIG: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// `VICTORY_UM_CENSUS=1`: what the card uses by address ([`heat`]) and what
+/// we read through pool windows ([`census_read`]) is noted by page for the
+/// census line (`um::census_line`), whether or not the driver moves pages.
+pub(crate) fn census_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_UM_CENSUS").is_some_and(|v| v == "1"))
+}
+
+fn note(map: &[AtomicU64], at: usize, len: usize) {
+    if len == 0 || at >= SPACE.1 {
+        return;
+    }
+    let (first, last) = (at >> 16, (at.saturating_add(len).min(SPACE.1) - 1) >> 16);
+    for word in first / 64..=last / 64 {
+        let low = if word == first / 64 { first % 64 } else { 0 };
+        let high = if word == last / 64 { last % 64 } else { 63 };
+        let mask = (u64::MAX << low) & (u64::MAX >> (63 - high));
+        if map[word].load(Ordering::Relaxed) & mask != mask {
+            map[word].fetch_or(mask, Ordering::Relaxed);
+        }
+    }
+}
+
+/// A read of ours of title memory through a pool's window, for the census.
+pub(crate) fn census_read(at: usize, len: usize) {
+    if census_on() {
+        note(&OURS, at, len);
+    }
+}
+
+/// Whether the card used the page at this title address, and whether we
+/// read it, since the last [`census_reset`].
+pub(super) fn census_bits(page: usize) -> (bool, bool) {
+    let bit = 1u64 << (page % 64);
+    (
+        HOT[page / 64].load(Ordering::Relaxed) & bit != 0,
+        OURS[page / 64].load(Ordering::Relaxed) & bit != 0,
+    )
+}
+
+/// Starts the census's next round; the uses of 64 MiB or more that [`heat`]
+/// left out in the last one: how many, and their MiB.
+pub(super) fn census_reset() -> [u64; 2] {
+    for map in [&HOT, &OURS] {
+        for word in map.iter() {
+            if word.load(Ordering::Relaxed) != 0 {
+                word.store(0, Ordering::Relaxed);
+            }
+        }
+    }
+    if !ACTIVE.load(Ordering::Relaxed) {
+        ROUND.fetch_add(0x632b_e59b_d9b4_e019, Ordering::Relaxed);
+        for word in &SEEN {
+            word.store(0, Ordering::Relaxed);
+        }
+    }
+    [
+        BIG[0].swap(0, Ordering::Relaxed),
+        BIG[1].swap(0, Ordering::Relaxed) >> 20,
+    ]
+}
 
 fn count(what: usize, n: u64) {
     COUNTS[what].fetch_add(n, Ordering::Relaxed);
@@ -285,6 +350,14 @@ pub(super) fn hidden(id: usize, offset: u64, len: usize, at: usize) {
 }
 
 pub(crate) fn heat(at: usize, len: usize) {
+    if census_on() {
+        if len >= WHOLE {
+            BIG[0].fetch_add(1, Ordering::Relaxed);
+            BIG[1].fetch_add(len as u64, Ordering::Relaxed);
+        } else {
+            note(&HOT, at, len);
+        }
+    }
     if len == 0 || len >= WHOLE || at >= SPACE.1 || !ACTIVE.load(Ordering::Relaxed) {
         return;
     }
@@ -313,7 +386,7 @@ pub fn window_on_card(at: usize, len: usize) -> bool {
 }
 
 pub(crate) fn sampling() -> bool {
-    SAMPLING.load(Ordering::Relaxed)
+    SAMPLING.load(Ordering::Relaxed) || (census_on() && !ACTIVE.load(Ordering::Relaxed))
 }
 
 pub(crate) fn fresh(key: u64) -> bool {

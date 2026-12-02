@@ -881,6 +881,58 @@ pub fn warm_pool(id: u32) {
     }
 }
 
+/// Each pool's pages (64 KiB) by who reaches them, counted once however
+/// many addresses show them: mapped in the table; shown to the card; mapped
+/// at the title's address (the processor touched them there); read by us
+/// through the pool's window; used by the card since the last asking
+/// (`residency::census_bits`); then, of those the processor neither
+/// touched nor we read, the shown and the used; and the used that we read.
+pub(super) fn census() -> Vec<(usize, [u64; 8])> {
+    if !ACTIVE.load(Ordering::Relaxed) {
+        return Vec::new();
+    }
+    let mut pages: std::collections::HashMap<u64, u8> = std::collections::HashMap::new();
+    for cell in 0..SPACE.1 / CELL {
+        if CELLS[cell / 64].load(Ordering::Relaxed) & 1 << (cell % 64) == 0 {
+            continue;
+        }
+        for page in cell * (CELL / K64)..(cell + 1) * (CELL / K64) {
+            let e = TABLE[page].load(Ordering::Relaxed);
+            if e & (BOUND | EAGER) != BOUND {
+                continue;
+            }
+            let (hot, ours) = super::residency::census_bits(page);
+            let bits = u8::from(e & SEEN != 0)
+                | u8::from(e & (REAL | KEPT) != 0) << 1
+                | u8::from(ours) << 2
+                | u8::from(hot) << 3;
+            *pages.entry(e >> POOL).or_default() |= bits;
+        }
+    }
+    let mut pools: std::collections::BTreeMap<usize, [u64; 8]> =
+        std::collections::BTreeMap::new();
+    for (key, bits) in pages {
+        let n = pools.entry(key as usize & (POOLS - 1)).or_default();
+        let (seen, touched, ours, hot) =
+            (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0);
+        let neither = !touched && !ours;
+        let fields = [
+            true,
+            seen,
+            touched,
+            ours,
+            hot,
+            seen && neither,
+            hot && neither,
+            hot && ours,
+        ];
+        for (k, on) in fields.into_iter().enumerate() {
+            n[k] += u64::from(on);
+        }
+    }
+    pools.into_iter().collect()
+}
+
 pub(super) fn line() -> Option<String> {
     use std::fmt::Write;
     if !ACTIVE.load(Ordering::Relaxed) {
