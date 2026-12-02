@@ -618,6 +618,17 @@ static SUBMISSION_US: [std::sync::atomic::AtomicU64; 2] = [
 static CARD_CLOCK_US: [std::sync::atomic::AtomicU64; 3] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
+/// Whether the card has nothing of ours queued just now, as the card's
+/// clock sees it ([`card_clock_watch`], [`Host::card_sent`]); true until the
+/// first send. For `crate::pull::read`: a copy of the card's own comes back
+/// late while the card is busy.
+static CARD_IDLE: AtomicBool = AtomicBool::new(true);
+
+/// [`CARD_IDLE`].
+pub(crate) fn card_idle() -> bool {
+    CARD_IDLE.load(Ordering::Relaxed)
+}
+
 /// Of the thread that holds the submission lock: the microseconds it has
 /// worked so far (preparing, copying back; not its waits for the card), and
 /// since when it works now ([`now_us`] plus one; 0: it does not).
@@ -700,6 +711,7 @@ fn card_clock_watch(clock: &'static CardClock) {
         let mut state = clock.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.0 == target && state.1.is_none() {
             state.1 = Some((crate::clock::Instant::now(), worked()));
+            CARD_IDLE.store(true, Ordering::Relaxed);
         }
     }
 }
@@ -4102,6 +4114,7 @@ impl Host {
         };
         let mut state = clock.state.lock().unwrap_or_else(|e| e.into_inner());
         state.0 += 1;
+        CARD_IDLE.store(false, Ordering::Relaxed);
         {
             let _ = unsafe { self.queue.Signal(&clock.fence, state.0) };
         }
@@ -7518,10 +7531,12 @@ fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
             if crate::pull::read(src as usize, dst, len) {
                 return true;
             }
+            let started = crate::clock::Instant::now();
             let whole = unsafe { crate::safecopy::read_wc(dst, src, len) };
             if whole {
                 crate::um::VRAM_READ.fetch_add(len as u64, Ordering::Relaxed);
             }
+            crate::pull::by_processor(len, started.elapsed());
             // The pages read go down to the PC's memory, where the next
             // read is a hundred times faster.
             crate::um::residency::read_through(src as usize, len);
@@ -7744,6 +7759,13 @@ struct Meter {
     copy_stats_frames: u64,
     drawn: u64,
     logged: crate::clock::Instant,
+    /// When the last frame was counted, and the longest time between two
+    /// counted since the last frame-rate line (`stats: second`).
+    last: crate::clock::Instant,
+    worst: std::time::Duration,
+    /// Frames counted since that line that came 50 ms or more, and 100 ms
+    /// or more, after the one before.
+    over: [u32; 2],
     /// The caption the window had, once read.
     caption: Option<Vec<u16>>,
 }
@@ -7759,6 +7781,9 @@ impl Meter {
             copy_stats_frames: 0,
             drawn: crate::draw::drawn(),
             logged: now,
+            last: now,
+            worst: std::time::Duration::ZERO,
+            over: [0; 2],
             caption: None,
         }
     }
@@ -7790,6 +7815,15 @@ impl Meter {
         #[cfg(feature = "diagnostics")]
         crate::copystat::presented();
         self.frames += 1;
+        let counted = crate::clock::Instant::now();
+        let took = counted.duration_since(self.last);
+        self.worst = self.worst.max(took);
+        for (n, ms) in self.over.iter_mut().zip([50, 100]) {
+            if took >= std::time::Duration::from_millis(ms) {
+                *n += 1;
+            }
+        }
+        self.last = counted;
         #[cfg(feature = "diagnostics")]
         {
             self.copy_stats_frames += 1;
@@ -7804,6 +7838,8 @@ impl Meter {
         let ms = elapsed.as_secs_f64() * 1000.0 / frames;
         let draws = (drawn - self.drawn) as f64 / frames;
         (self.since, self.frames, self.drawn) = (crate::clock::Instant::now(), 0, drawn);
+        let worst_ms = std::mem::take(&mut self.worst).as_secs_f64() * 1000.0;
+        let over = std::mem::take(&mut self.over);
         // The lines (every second, and more every 5 s: sorting, system
         // calls, some forty lines written) are made by a thread of ours
         // ([`meter_lines`]), not by the presenting thread, the lane: about
@@ -7900,6 +7936,42 @@ impl Meter {
             // Over the same frames as the counts above.
             #[cfg(feature = "diagnostics")]
             let drops = crate::pipeline::take_drops();
+            // Every second (the frame line below is every fifth): a turn of
+            // the camera lasts one to three.
+            {
+                let ([pulls, pull_us, pull_bytes, turned_down], [bar_reads, bar_us, bar_bytes]) =
+                    crate::pull::second();
+                let [pipe_waits, pipe_wait_us, pipe_worst_us, pipe_kicks, pipe_made, pipe_unwaited] =
+                    crate::pipeline::second();
+                tracing::info!(
+                    target: "stats",
+                    fps = crate::two(fps),
+                    frame_ms = crate::two(ms),
+                    worst_ms = crate::two(worst_ms),
+                    preparing_ms = crate::two(cpu),
+                    copy_ms = crate::two(copy_ms),
+                    texture_ms = crate::two(texture_ms),
+                    texture_mb = crate::two(texture_mb),
+                    gpu_wait_ms = crate::two(gpu),
+                    draws = crate::two(draws),
+                    pulls = crate::two(pulls as f64 / frames),
+                    pull_ms = crate::two(pull_us as f64 / 1e3 / frames),
+                    pull_kb = crate::two(pull_bytes as f64 / 1024.0 / frames),
+                    pull_turned_down = crate::two(turned_down as f64 / frames),
+                    bar_reads = crate::two(bar_reads as f64 / frames),
+                    bar_ms = crate::two(bar_us as f64 / 1e3 / frames),
+                    bar_kb = crate::two(bar_bytes as f64 / 1024.0 / frames),
+                    over_50 = over[0],
+                    over_100 = over[1],
+                    pipe_waits,
+                    pipe_wait_ms = crate::two(pipe_wait_us as f64 / 1e3),
+                    pipe_worst_ms = crate::two(pipe_worst_us as f64 / 1e3),
+                    pipe_kicks,
+                    pipe_made,
+                    pipe_unwaited,
+                    "second"
+                );
+            }
             if !five {
                 return;
             }

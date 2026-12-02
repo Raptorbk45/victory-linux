@@ -20,6 +20,13 @@
 //! pipelines they were dropped; that run had no lamps and no diffuse light to
 //! its end (run textures-d2, the first after a new translation; Belobug
 //! 18e57db8 found the same).
+//!
+//! With list calls only written down (`crate::list::thin`) the title's bind
+//! of a pipeline starts it too ([`kick`]), at the call and without waiting:
+//! the draws of a frame were found one after the other by the threads that
+//! translate, each waiting for its pipeline before the next was even asked
+//! for, so nine new pipelines of 25 to 90 ms each stood a frame still for
+//! 344 ms with seven workers idle (run spin-M, frame 134960).
 
 use crate::clock::Instant;
 use std::collections::{BTreeMap, VecDeque};
@@ -44,6 +51,11 @@ pub(crate) struct Pending {
     used: AtomicBool,
     /// A pass over the screen ([`GraphicsState::screen_pass`]).
     screen: bool,
+    /// One of its shaders is of the title's decoration bake: drawn once.
+    bake: bool,
+    /// A draw asked for it or a list being recorded bound it ([`kick`]):
+    /// threads of the frame wait for it, or soon will.
+    asked: AtomicBool,
 }
 
 // SAFETY: D3D12 objects are free-threaded; the graphics state (whose input
@@ -68,6 +80,7 @@ impl Pending {
         );
         Pending {
             screen: graphics.as_ref().is_some_and(|g| g.screen_pass()),
+            bake: shaders.iter().any(|s| s.bake),
             shaders,
             graphics,
             queue_state: AtomicU8::new(NOT_QUEUED),
@@ -75,6 +88,7 @@ impl Pending {
             made: OnceLock::new(),
             key: key.finalize().to_hex()[..32].to_owned(),
             used: AtomicBool::new(false),
+            asked: AtomicBool::new(false),
         }
     }
 
@@ -108,6 +122,7 @@ impl Pending {
                 made
             };
             let _ = self.made.set(made);
+            SECOND[4].fetch_add(1, Ordering::Relaxed);
         }
         let (lock, done) = &DONE;
         let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -360,9 +375,81 @@ pub(crate) fn hashes(p: &Pending) -> String {
 /// Signalled whenever a worker has made a pipeline.
 static DONE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
 
-/// Waiting allowed per title frame, over all threads.
+/// The wait allowed per title frame without `VICTORY_PIPELINE_WAIT_MS`.
+const DEFAULT_WAIT_MS: u64 = 500;
+
+/// `VICTORY_PIPELINE_WAIT_MS` as milliseconds: a whole number, 10000 at
+/// most; anything else is the default.
+fn wait_ms(asked: Option<&str>) -> u64 {
+    asked
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map_or(DEFAULT_WAIT_MS, |ms| ms.min(10_000))
+}
+
+/// Waiting allowed per title frame, over all threads: half a second, or
+/// `VICTORY_PIPELINE_WAIT_MS` (0: a draw whose pipeline is not made is
+/// dropped at once, as one past the budget is). A bake's keeps the default
+/// at least ([`wait`]).
 fn wait_budget() -> Duration {
-    std::time::Duration::from_millis(500)
+    static BUDGET: OnceLock<Duration> = OnceLock::new();
+    *BUDGET.get_or_init(|| {
+        let ms = wait_ms(std::env::var("VICTORY_PIPELINE_WAIT_MS").ok().as_deref());
+        if ms != DEFAULT_WAIT_MS {
+            tracing::info!(
+                ms,
+                "draws wait this long a frame for host pipelines met for the first time (VICTORY_PIPELINE_WAIT_MS)"
+            );
+        }
+        Duration::from_millis(ms)
+    })
+}
+
+/// Since the last line of the log ([`second`]): waits of a first use, their
+/// microseconds, the longest of them, pipelines started by a bind
+/// ([`kick`]), host pipelines made (or refused), and first uses not waited
+/// for because the frame's budget was spent.
+static SECOND: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+
+/// [`SECOND`], taken (the counts start again at 0).
+pub(crate) fn second() -> [u64; 6] {
+    [0, 1, 2, 3, 4, 5].map(|i| SECOND[i].swap(0, Ordering::Relaxed))
+}
+
+/// `VICTORY_PIPELINE_KICK=0`: a host pipeline starts at its first draw, as
+/// before, not at its bind in a list being recorded.
+fn kick_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_PIPELINE_KICK").is_none_or(|v| v != "0");
+        tracing::info!(
+            on,
+            "host pipelines start when a list being recorded binds them (VICTORY_PIPELINE_KICK)"
+        );
+        on
+    })
+}
+
+/// `VICTORY_PIPELINE_BOOST=0`: the workers make every pipeline at their
+/// lowest priority, as before, also one the frame waits for.
+fn boost_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_PIPELINE_BOOST").is_none_or(|v| v != "0");
+        tracing::info!(
+            on,
+            "pipelines the frame waits for are made below normal priority, not at the lowest (VICTORY_PIPELINE_BOOST)"
+        );
+        on
+    })
+}
+
+/// This thread's priority (a worker's own).
+fn set_priority(priority: windows::Win32::System::Threading::THREAD_PRIORITY) {
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+    // SAFETY: a plain call on our own thread.
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), priority);
+    }
 }
 
 /// As [`wait_budget`], for passes over the screen. Below the title's 30 s
@@ -469,6 +556,22 @@ pub(crate) fn ready_for_dispatch(p: &Arc<Pending>) -> Option<&HostPipeline> {
     p.made.get()?.as_ref()
 }
 
+/// At the title's bind of a pipeline in a list it is recording
+/// (`crate::list::thin`): starts `p` if it is neither made nor asked for,
+/// and does not wait for it. A draw's asking ([`ready`]) still goes before
+/// it in the queue; no draw has used it yet, so it is not noted as used.
+pub(crate) fn kick(p: &Arc<Pending>) {
+    if p.made.get().is_some() || p.queue_state.load(Ordering::Relaxed) >= KICKED {
+        return;
+    }
+    // (Without workers `start` would make it here, on the title's thread.)
+    if !kick_on() || !workers() {
+        return;
+    }
+    SECOND[3].fetch_add(1, Ordering::Relaxed);
+    start(p, KICKED);
+}
+
 /// At the title's creation of a pipeline: starts it at once if an earlier
 /// run drew with it (during loading, so the world's first frames find it).
 pub(crate) fn early(p: &Arc<Pending>, compute: bool) {
@@ -500,10 +603,14 @@ fn wait(p: &Pending, frame: u64) {
     let screen = p.screen && screens_first();
     let budget = if screen {
         screen_budget()
+    } else if p.bake {
+        // Drawn once: dropped, what it bakes stays wrong for good.
+        wait_budget().max(Duration::from_millis(DEFAULT_WAIT_MS))
     } else {
         wait_budget()
     };
     if budget.is_zero() {
+        SECOND[5].fetch_add(1, Ordering::Relaxed);
         return;
     }
     static WAITED: [Mutex<Option<Waited>>; 2] = [const { Mutex::new(None) }; 2];
@@ -523,6 +630,7 @@ fn wait(p: &Pending, frame: u64) {
             waited.spent = Duration::ZERO;
         }
         if waited.spent >= budget {
+            SECOND[5].fetch_add(1, Ordering::Relaxed);
             return;
         }
         waited.waiting += 1;
@@ -554,6 +662,10 @@ fn wait(p: &Pending, frame: u64) {
     }
     waiting.end();
     let stood = started.elapsed();
+    let us = stood.as_micros() as u64;
+    SECOND[0].fetch_add(1, Ordering::Relaxed);
+    SECOND[1].fetch_add(us, Ordering::Relaxed);
+    SECOND[2].fetch_max(us, Ordering::Relaxed);
     if screen && stood > Duration::from_millis(500) {
         tracing::info!(
             ms = stood.as_millis() as u64,
@@ -568,8 +680,10 @@ fn wait(p: &Pending, frame: u64) {
 
 const NOT_QUEUED: u8 = 0;
 const EARLY: u8 = 1;
-const REQUESTED: u8 = 2;
-const MAKING: u8 = 3;
+/// Bound in a list being recorded ([`kick`]): a draw is about to ask.
+const KICKED: u8 = 2;
+const REQUESTED: u8 = 3;
+const MAKING: u8 = 4;
 
 /// How many workers may make pipelines at once that are known to take long
 /// and that no draw has asked for: a quarter of them. On a fresh cache (a
@@ -625,6 +739,10 @@ struct Queue {
     slow: Ahead,
     slow_now: usize,
     requested: VecDeque<Arc<Pending>>,
+    /// Bound and not asked for by a draw yet ([`kick`]): behind those asked
+    /// for, before the early ones. One asked for meanwhile is in `requested`
+    /// or `screen` too, and passed over here.
+    kicked: VecDeque<Arc<Pending>>,
 }
 
 impl Queue {
@@ -635,6 +753,7 @@ impl Queue {
             slow: Ahead::new(),
             slow_now: 0,
             requested: VecDeque::new(),
+            kicked: VecDeque::new(),
         }
     }
 
@@ -650,10 +769,15 @@ impl Queue {
             return None;
         }
         p.queue_state.store(priority, Ordering::Relaxed);
+        if priority >= KICKED {
+            p.asked.store(true, Ordering::Relaxed);
+        }
         if priority == REQUESTED && p.screen && screens_first() {
             self.screen.push_back(p.clone());
         } else if priority == REQUESTED {
             self.requested.push_back(p.clone());
+        } else if priority == KICKED {
+            self.kicked.push_back(p.clone());
         } else if slow {
             self.slow.push(p);
         } else {
@@ -662,17 +786,31 @@ impl Queue {
         Some(prev == NOT_QUEUED)
     }
 
+    /// The next pipeline bound that no draw has asked for meanwhile.
+    fn pop_kicked(&mut self) -> Option<Arc<Pending>> {
+        while let Some(p) = self.kicked.pop_front() {
+            if p.queue_state.load(Ordering::Relaxed) == KICKED {
+                return Some(p);
+            }
+        }
+        None
+    }
+
     fn pop(&mut self, screens_only: bool, slow_limit: usize) -> Option<Arc<Pending>> {
         let mut p = self.screen.pop_front();
         if p.is_none() && !screens_only {
-            p = self.requested.pop_front().or_else(|| {
+            p = self.requested.pop_front();
+            if p.is_none() {
+                p = self.pop_kicked();
+            }
+            if p.is_none() {
                 let pos = super::library::position();
                 let quick = self.early.next_key(pos);
                 let slow = (self.slow_now < slow_limit)
                     .then(|| self.slow.next_key(pos))
                     .flatten();
                 let priority = |k: (u32, u64)| (k.0 == u32::MAX, k.0 < pos, k.0);
-                if let Some(k) = slow
+                p = if let Some(k) = slow
                     && quick.is_none_or(|q| priority(k) < priority(q))
                 {
                     let p = self.slow.entries.remove(&k)?;
@@ -681,8 +819,8 @@ impl Queue {
                     Some(p)
                 } else {
                     self.early.entries.remove(&quick?)
-                }
-            });
+                };
+            }
         }
         let p = p?;
         p.queue_state.store(MAKING, Ordering::Relaxed);
@@ -781,11 +919,21 @@ fn spawn_worker(screens_only: bool) -> bool {
             }
             loop {
                 let p = next(screens_only);
+                // One a draw asked for or a list bound: threads of the frame
+                // wait for it, so it is made no lower than they run (the
+                // threads that translate lists run below normal).
+                let boosted = lowest && p.asked.load(Ordering::Relaxed) && boost_on();
+                if boosted {
+                    set_priority(windows::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL);
+                }
                 {
                     // (If the compiler crashes in here this thread never
                     // returns: `lost` does what follows for it.)
                     let _compile = Compile::begin(slot, &p, screens_only);
                     p.make();
+                }
+                if boosted {
+                    set_priority(windows::Win32::System::Threading::THREAD_PRIORITY_LOWEST);
                 }
                 if p.was_slow.load(Ordering::Relaxed) {
                     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
@@ -935,5 +1083,57 @@ mod tests {
         assert!(Arc::ptr_eq(&queue.pop(true, 1).unwrap(), &screen));
         assert!(queue.pop(true, 1).is_none());
         assert!(Arc::ptr_eq(&queue.pop(false, 1).unwrap(), &world));
+    }
+
+    /// A pipeline a list being recorded bound goes before the early ones and
+    /// behind those a draw waits for; a draw's asking moves it up, and it is
+    /// handed to one worker only.
+    #[test]
+    fn bound_pipelines_go_between_the_early_and_the_asked_for() {
+        let new = || Arc::new(Pending::new(Vec::new(), None));
+        let (early, bound, bound_then_asked, asked) = (new(), new(), new(), new());
+        let mut queue = Queue::new();
+        assert_eq!(queue.push_as(&early, EARLY, false), Some(true));
+        assert_eq!(queue.push_as(&bound, EARLY, false), Some(true));
+        assert_eq!(queue.push_as(&bound, KICKED, false), Some(false));
+        assert_eq!(queue.push_as(&bound_then_asked, KICKED, false), Some(true));
+        assert_eq!(queue.push_as(&bound, KICKED, false), None);
+        assert_eq!(queue.push_as(&asked, REQUESTED, false), Some(true));
+        assert_eq!(queue.push_as(&bound_then_asked, REQUESTED, false), Some(false));
+        assert!(!early.asked.load(Ordering::Relaxed));
+        assert!(bound.asked.load(Ordering::Relaxed));
+        assert!(Arc::ptr_eq(&queue.pop(false, 1).unwrap(), &asked));
+        assert!(Arc::ptr_eq(&queue.pop(false, 1).unwrap(), &bound_then_asked));
+        assert!(Arc::ptr_eq(&queue.pop(false, 1).unwrap(), &bound));
+        assert!(Arc::ptr_eq(&queue.pop(false, 1).unwrap(), &early));
+        assert!(queue.pop(false, 1).is_none());
+    }
+
+    /// A bind starts the pipeline and does not wait for it, nor count as a
+    /// use; one already made is left alone.
+    #[test]
+    fn a_bind_starts_the_pipeline_without_waiting_for_it() {
+        let p = Arc::new(Pending::new(Vec::new(), None));
+        kick(&p);
+        assert_ne!(p.queue_state.load(Ordering::Relaxed), NOT_QUEUED);
+        assert!(!p.used.load(Ordering::Relaxed));
+        let started = Instant::now();
+        while p.made.get().is_none() && started.elapsed() < Duration::from_secs(10) {
+            std::thread::yield_now();
+        }
+        assert!(matches!(p.made.get(), Some(None)));
+        let state = p.queue_state.load(Ordering::Relaxed);
+        kick(&p);
+        assert_eq!(p.queue_state.load(Ordering::Relaxed), state);
+    }
+
+    #[test]
+    fn the_wait_budget_is_parsed() {
+        assert_eq!(wait_ms(None), 500);
+        assert_eq!(wait_ms(Some("")), 500);
+        assert_eq!(wait_ms(Some("abc")), 500);
+        assert_eq!(wait_ms(Some("0")), 0);
+        assert_eq!(wait_ms(Some(" 60 ")), 60);
+        assert_eq!(wait_ms(Some("999999")), 10_000);
     }
 }

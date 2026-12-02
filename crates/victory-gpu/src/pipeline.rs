@@ -441,6 +441,8 @@ struct Pipeline {
     shaders: Vec<Arc<Shader>>,
     /// Whether a list has bound it yet (its shaders are logged then).
     bound: std::sync::atomic::AtomicBool,
+    /// Whether a list being recorded has bound it yet ([`kick`]).
+    kicked: std::sync::atomic::AtomicBool,
     /// What its host pipeline is made from, and the host pipeline once made
     /// (by a worker: the title may release the pipeline meanwhile).
     #[cfg(windows)]
@@ -508,6 +510,32 @@ pub(crate) fn host_pipeline_for_dispatch<'a>(this: This) -> Option<&'a host::Hos
     make::ready_for_dispatch(&pipeline(this).host)
 }
 
+/// List method, at the title's call (`crate::list::thin`): the title binds
+/// `this` in a list it is recording. Its host pipeline is started now if it
+/// is neither made nor asked for, and not waited for ([`make::kick`]): by
+/// the time the threads that translate the list reach its first draw it is
+/// being made, beside the others the frame binds for the first time.
+#[cfg(windows)]
+pub(crate) fn kick(this: This) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if this.is_null() {
+        return;
+    }
+    let p = pipeline(this);
+    // (A load first: binds of one pipeline come from several threads.)
+    if p.kicked.load(Relaxed) {
+        return;
+    }
+    p.kicked.store(true, Relaxed);
+    make::kick(&p.host);
+}
+
+/// For the line of each second (`stats: second`): [`make::second`].
+#[cfg(windows)]
+pub(crate) fn second() -> [u64; 6] {
+    make::second()
+}
+
 #[cfg(windows)]
 pub(crate) fn create_native_graphics(
     key: u64,
@@ -538,6 +566,7 @@ pub(crate) fn create_native_graphics(
         })),
         shaders,
         bound: std::sync::atomic::AtomicBool::new(false),
+        kicked: std::sync::atomic::AtomicBool::new(false),
     });
     object::hand_out(PIPELINE, pipeline, iid, &PIPELINE_IIDS, out)
 }
@@ -755,6 +784,7 @@ fn hand_out(
         native: None,
         shaders,
         bound: std::sync::atomic::AtomicBool::new(false),
+        kicked: std::sync::atomic::AtomicBool::new(false),
     });
     object::hand_out(PIPELINE, pipeline, iid, &PIPELINE_IIDS, out)
 }
@@ -821,6 +851,7 @@ pub(crate) fn create_probe(key: u64, iid: *const Iid, out: *mut This) -> HRESULT
         native: None,
         shaders: Vec::new(),
         bound: std::sync::atomic::AtomicBool::new(false),
+        kicked: std::sync::atomic::AtomicBool::new(false),
     });
     let hr = object::hand_out(PIPELINE, pipeline, iid, &PIPELINE_IIDS, out);
     if hr >= 0 && !out.is_null() {

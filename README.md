@@ -43,6 +43,10 @@ Settings go after the mode, or in `run.conf`:
 | `VICTORY_SPLIT=1` | With page moving: no pool starts on the card whole, only pages the card reads go up. Off by default |
 | `VICTORY_UM_CENSUS=1` | A census line every 10 s: each pool's pages by who reaches them (card, title, us). Off by default |
 | `VICTORY_CARD_PULL=0` | The CPU reads title memory on the card itself (about 100 MB/s) instead of by the card's copies |
+| `VICTORY_CARD_PULL_BUSY_KB=1024` | While the card is busy with the game's lists, its own copies read back only reads of this many KiB or more and the CPU reads the rest (default 1024). `32`: every read of 32 KiB or more goes by the card's copies, as before |
+| `VICTORY_PIPELINE_KICK=0` | A pipeline met for the first time starts at its first draw, as before, not when the title binds it in a list it is recording |
+| `VICTORY_PIPELINE_BOOST=0` | The workers make a pipeline the frame waits for at their lowest priority, as before |
+| `VICTORY_PIPELINE_WAIT_MS=500` | How long a frame's draws wait for pipelines met for the first time before they are dropped until made (default 500). Lower: shorter hitches, and what is new appears some frames late |
 | `VICTORY_PAGES_SEEN=1` | Also move to the card title pages it was only shown, never read hot (off: they filled VRAM at 8 MB/s) |
 | `KEEP_FREE=4096` | MiB of RAM left to the rest of the system (default 8192); the game gets what is available less this, and stutters under 12 GiB |
 | `VICTORY_FSR_4K=performance` | FSR 4 to 4K, after `./setup.sh fsr4` |
