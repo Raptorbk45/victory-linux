@@ -548,3 +548,31 @@ EXE=/home/emilianolx/victorylinux/.scratch/target-popin/x86_64-pc-windows-msvc/r
 
 ### Lo que queda
 - **El giro a ~18** (el streaming del juego — la geometría/texturas al girar). El fable investiga.
+
+## El giro + el fix del pull + la limpieza del leak (2026-12-02)
+
+### Los números finales
+- **24 fps en la escena del tiroteo con Jason** (la escena más pesada que probamos).
+- El avg del run M: **23.6** (el baseline del split: 22.1).
+- El min 12.7 / el max 35.5 (los peores/mejores segundos).
+
+### El fix del giro (el `target-spin` del fable)
+- **`copy_ms` 24 → 11.1** (el `pull` adaptativo: la copia por la placa solo si la placa está libre o la lectura es ≥ 1 MiB, `VICTORY_CARD_PULL_BUSY_KB`).
+- **`preparing_ms` 31 → 22.6**.
+- El `copy_ms` de la base era **`pull` esperando a la placa** (el fix del PR #93 + el `PAGES=0`), no el streaming.
+
+### La limpieza del leak (¡19 GB!)
+- **21 sesiones de wine filtradas** (los `um-play-*`/el `um-shaders-*` sin juego) retenían **18.997 MiB de swap en zram**.
+- **MemAvailable: 16 → 24 GB** · el zram: 24.2 → 5.8 GiB.
+- El script: `runs/tools/spin/leaked-sessions.sh --stop` (lista sin `--stop`).
+
+### El estado (el comando que mejor va)
+```sh
+EXE=/home/emilianolx/victorylinux/.scratch/target-spin/x86_64-pc-windows-msvc/release/victory.exe
+./run.sh play VICTORY_FRAME_INTERVAL_MS=0 VICTORY_TITLE_CARD_MB=3072 VICTORY_SPLIT=1 \
+  VICTORY_BVH_HARDWARE=0 VICTORY_PAGES=0
+```
+
+### Lo que queda
+- **Los hitches de 562 ms** (`worst_ms` del `stats: second`) — el nuevo blanco.
+- **El FSR4**: revisar la implementación del upstream (el fable) vs la nuestra.
