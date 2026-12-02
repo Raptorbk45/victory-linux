@@ -2392,6 +2392,7 @@ pub(crate) fn let_go_idle() {
                 idle_ms,
                 back: 0,
                 room,
+                room_ms: idle_ms,
             }
         }
     };
@@ -2519,7 +2520,10 @@ pub(crate) fn let_go_idle() {
             if room >= keep.room {
                 break;
             }
-            if let Some(host) = take_idle(i.at, idle_ms, age, &mut grace) {
+            // For room, only what was idle as long as the textures' own
+            // share of the card asks (`host::vram_plan`): the list is in
+            // the order of the last use, the longest idle first.
+            if let Some(host) = take_idle(i.at, keep.room_ms, age, &mut grace) {
                 room += gone(host, i.at, 2);
             }
         }
@@ -2539,6 +2543,7 @@ pub(crate) fn let_go_idle() {
             went,
             bytes,
             idle_ms,
+            room_ms = keep.room_ms,
             back = keep.back,
             room = keep.room,
             emptied,
