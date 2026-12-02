@@ -6,10 +6,20 @@ console shares it, so nothing is copied back and forth every frame.
 
 No game files in here. Bring your own dump.
 
-## Status (2026-11-27)
+## Status (2026-12-02)
 
-About 44 fps at 1080p (Series X profile, ray tracing off) on the one machine
-tested: Ryzen 9 5950X, 32 GB, RX 9070 XT, Arch, Wine 11.22.
+**24.3 fps average in the Jason shootout, 30 fps in the window scene** —
+Series S 720p → 1080p with FSR 4, no ray tracing.
+
+Tested on: Ryzen 5 5600X (6C/12T), 32 GB DDR4, **Radeon RX 7700 XT**
+(RDNA3, 12 GB), CachyOS (kernel 7.3.4), Hyprland/Wayland, Wine + vkd3d-proton.
+
+What made it: the split (`VICTORY_TITLE_CARD_MB=3072` + `VICTORY_SPLIT=1`, the
+upstream issue #14 fix), the page mover (`VICTORY_PAGES=1`, the title's VRAM
+3,053 → 144 MB), the pipeline queue (`23d9ce8`, the hitches over 100 ms: 174 →
+6), FSR 4 (`VICTORY_FFX_SCALE=0.667`, the Series S 720p → 1080p) and
+`VICTORY_TITLE_FPS=60` (no 2 s outliers). Ray tracing off
+(`VICTORY_BVH_HARDWARE=0`).
 
 ## Run
 
