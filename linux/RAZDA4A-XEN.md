@@ -520,3 +520,31 @@ EXE=/home/emilianolx/victorylinux/.scratch/target-popin/x86_64-pc-windows-msvc/r
 - `runs/issue14-split.diff` (el split), `runs/popin-pr93-on-issue14.diff` (el fix del pop-in).
 - `runs/opus-issue14.md` (el análisis del split), `runs/opus-dxil-spirv.md` (el análisis del pop-in).
 - El backup del RADV viejo: `/tmp/mesa-inst-backup/libvulkan_radeon.so.old`.
+
+## El page mover era PARTE del problema de las caídas — el giro (2026-12-02)
+
+### El hallazgo (girando el stick = el peor caso)
+| giro del stick | fps |
+|---|---|
+| con el page mover | **13-15** |
+| con `VICTORY_PAGES=0` (el page mover OFF) | **~18** |
+
+- **El giro de cámara es el peor caso** (el streaming + la GPU pidiendo páginas nuevas).
+- **El page mover migraba páginas justo cuando la GPU las necesitaba** — el peor momento.
+- Sin el page mover **el giro sube a ~18** (3-5 fps más).
+- El `VICTORY_PAGES_SEEN=0` y el `VICTORY_CARD_PULL=0` no cambiaron nada (la R1/R2, con el page mover ON).
+
+### La decisión
+- **`VICTORY_PAGES=0`** (el page mover off) es la base: el split da los 30, el giro sube a 18.
+- El page mover **no aporta** en este juego (el upstream ya lo decía: no cambia el mean y empeora los lows).
+
+### Los comandos (el estado que mejor funciona)
+```sh
+cd /home/emilianolx/victorylinux/.scratch/victory-xmem
+EXE=/home/emilianolx/victorylinux/.scratch/target-popin/x86_64-pc-windows-msvc/release/victory.exe \
+  ./run.sh play VICTORY_FRAME_INTERVAL_MS=0 VICTORY_TITLE_CARD_MB=3072 VICTORY_SPLIT=1 \
+  VICTORY_BVH_HARDWARE=0 VICTORY_PAGES=0
+```
+
+### Lo que queda
+- **El giro a ~18** (el streaming del juego — la geometría/texturas al girar). El fable investiga.
