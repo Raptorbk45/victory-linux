@@ -8178,6 +8178,7 @@ impl Meter {
                     pipe_unwaited,
                     "second"
                 );
+                crate::waits::quiet_line(frames);
             }
             if !five {
                 return;

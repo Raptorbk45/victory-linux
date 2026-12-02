@@ -670,6 +670,9 @@ pub(crate) struct State {
     /// The records clamped in a batch, if later executions may still read
     /// them ([`batches`]).
     batch: Option<Batch>,
+    /// The stages with work recorded in the host list since its last wait
+    /// for them ([`State::wait`], `VICTORY_QUIET_WAITS`).
+    unwaited: crate::waits::Unwaited,
     /// The user data bound last, of the last stage that has some (for the
     /// report of a removed device, `crate::host::indirects`).
     #[cfg(feature = "diagnostics")]
@@ -1719,6 +1722,9 @@ impl State {
     /// descriptors as they are now, not as they were when the title set
     /// the targets (a descriptor rewritten in between names another view).
     pub(crate) fn replay(&mut self, list: &HostList) {
+        // The list may go on as another host list: nothing recorded
+        // before is waited for there (VICTORY_QUIET_WAITS).
+        self.unwaited = crate::waits::Unwaited::ALL;
         self.reflection_miss = None;
         self.vertex_set = None;
         self.index_set = None;
@@ -5817,6 +5823,7 @@ impl State {
     /// Shaders that can write buffers were recorded: arguments may be others
     /// from here on.
     fn buffers_written(&mut self) {
+        self.unwaited.worked(crate::waits::COMPUTE, true);
         match &mut self.batch {
             Some(batch) => batch.wrote |= crate::waits::COMPUTE,
             batch => *batch = None,
@@ -5828,7 +5835,14 @@ impl State {
     fn drew(&mut self, list: &HostList, p: Option<&HostPipeline>) {
         #[cfg(feature = "diagnostics")]
         self.follow(list, false, "after");
-        if p.is_none_or(|p| p.stages.iter().any(|stage| stage.translated().stores)) {
+        let (stores, writes) = p.map_or((true, true), |p| {
+            p.stages.iter().fold((false, false), |(stores, writes), stage| {
+                let t = stage.translated();
+                (stores || t.stores, writes || t.writes)
+            })
+        });
+        self.unwaited.worked(crate::waits::DRAWS, writes);
+        if stores {
             match &mut self.batch {
                 Some(batch) => batch.wrote |= crate::waits::DRAWS,
                 batch => *batch = None,
@@ -5843,8 +5857,40 @@ impl State {
 
     /// A buffer was copied to: what was clamped of it ahead is clamped anew.
     pub(crate) fn copied(&mut self) {
+        self.unwaited = crate::waits::Unwaited::ALL;
         self.window = None;
         self.batch = None;
+    }
+
+    /// A copy, clear or resolve of the title's was recorded: the list's next
+    /// wait is kept (`VICTORY_QUIET_WAITS`).
+    pub(crate) fn unsettled(&mut self) {
+        self.unwaited = crate::waits::Unwaited::ALL;
+    }
+
+    /// The stages the title's wait for `asked` is recorded for in `list`:
+    /// what it asks for, or with `VICTORY_QUIET_WAITS` what is left to wait
+    /// for (0: the wait is left out; `crate::waits::Quiet`). `whole`: it can
+    /// only be recorded for every shader.
+    pub(crate) fn wait(&mut self, list: &HostList, asked: crate::waits::Asked, whole: bool) -> u8 {
+        let full = if whole {
+            crate::waits::SHADERS
+        } else {
+            asked.stages()
+        };
+        let mode = crate::waits::quiet();
+        if mode == crate::waits::Quiet::Off {
+            return full;
+        }
+        const QUIET_USE: usize = usize::MAX - 0x79;
+        // Another host list, or this one after its reset: what was recorded
+        // before is not known here, and the lists before it may still run.
+        if list.first_use(QUIET_USE) {
+            self.unwaited = crate::waits::Unwaited::ALL;
+        }
+        let (class, recorded, ran) = self.unwaited.wait(asked, whole, mode);
+        crate::waits::quiet_count(class, asked.stages(), ran, full, recorded);
+        recorded
     }
 
     pub(crate) fn synced(&mut self, stages: u8) {
