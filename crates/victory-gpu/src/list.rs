@@ -856,6 +856,19 @@ const UAV_BARRIER: Barrier = Barrier {
     last: 0,
 };
 
+/// A copy, clear or resolve of the title's is recorded in `this`: its next
+/// wait is kept (`crate::draw::State::unsettled`, `VICTORY_QUIET_WAITS`).
+/// Not through [`with_state`]: nothing else changes when it is off.
+#[cfg(windows)]
+fn unsettled(this: This) {
+    if this.is_null() || crate::waits::quiet() == crate::waits::Quiet::Off {
+        return;
+    }
+    // SAFETY: the title passes one of our lists.
+    let state = unsafe { &(*this.cast::<List>()).state };
+    state.lock().unwrap_or_else(|e| e.into_inner()).unsettled();
+}
+
 /// Returns the console's barrier "actions" (none).
 extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> u32 {
     #[cfg(windows)]
@@ -876,7 +889,14 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
         if barriers.iter().any(|b| {
             b.kind != 1 && !b.first.is_null() && crate::resource::buffer_bytes(b.first).is_some()
         }) {
-            host.push(UAV_BARRIER);
+            // (Whole or left out: what it waits for is not looked at.)
+            let mut stages = crate::waits::SHADERS;
+            with_state(this, |list, state| {
+                stages = state.wait(list, crate::waits::Asked::ALL, true);
+            });
+            if stages != 0 {
+                host.push(UAV_BARRIER);
+            }
             #[cfg(feature = "diagnostics")]
             crate::copystat::add(crate::copystat::C::WaitsForBuffers, 1);
         }
@@ -989,6 +1009,8 @@ pub(crate) static SELF_COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic:
 
 extern "system" fn copy_resource(this: This, dst: This, src: This) {
     #[cfg(windows)]
+    unsettled(this);
+    #[cfg(windows)]
     {
         let Some(list) = host_list(this) else {
             return;
@@ -1078,6 +1100,8 @@ extern "system" fn copy_texture_region(
     src: *const CopyLocation,
     source_box: *const [u32; 6],
 ) {
+    #[cfg(windows)]
+    unsettled(this);
     #[cfg(windows)]
     {
         use windows::Win32::Graphics::Direct3D12::{D3D12_BOX, D3D12_TEXTURE_COPY_LOCATION};
@@ -1362,6 +1386,8 @@ extern "system" fn resolve(
     format: u32,
 ) {
     #[cfg(windows)]
+    unsettled(this);
+    #[cfg(windows)]
     if let Some(list) = host_list(this)
         && let (Some(to), Some(from)) = (
             crate::resource::host_resource(dst),
@@ -1441,6 +1467,8 @@ extern "system" fn clear_rtv(
     rects: *const Rect,
 ) {
     #[cfg(windows)]
+    unsettled(this);
+    #[cfg(windows)]
     {
         let (Some(list), Some(record)) = (host_list(this), crate::descriptor::rtv_record(handle))
         else {
@@ -1495,6 +1523,8 @@ extern "system" fn clear_dsv(
     count: u32,
     rects: *const Rect,
 ) {
+    #[cfg(windows)]
+    unsettled(this);
     #[cfg(windows)]
     {
         use windows::Win32::Graphics::Direct3D12::D3D12_CLEAR_FLAGS;
@@ -1659,7 +1689,11 @@ extern "system" fn set_pipeline(this: This, pipeline: This) {
 extern "system" fn sync(this: This, flags: u32, control: u32, address: u64, size: u64) {
     #[cfg(windows)]
     {
-        with_state(this, |_, state| state.synced(crate::waits::SHADERS));
+        let mut stages = crate::waits::SHADERS;
+        with_state(this, |list, state| {
+            state.synced(crate::waits::SHADERS);
+            stages = state.wait(list, crate::waits::Asked::ALL, true);
+        });
         if let Some(list) = host_list(this) {
             use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER;
             #[cfg(feature = "diagnostics")]
@@ -1683,11 +1717,13 @@ extern "system" fn sync(this: This, flags: u32, control: u32, address: u64, size
                 }
                 crate::copystat::add(crate::copystat::C::WaitsForGroups, 1);
             }
-            // SAFETY: the same layout; no resource named.
-            let barrier =
-                unsafe { std::mem::transmute::<Barrier, D3D12_RESOURCE_BARRIER>(UAV_BARRIER) };
-            // SAFETY: an open list.
-            unsafe { list.list.barriers(&[barrier]) };
+            if stages != 0 {
+                // SAFETY: the same layout; no resource named.
+                let barrier =
+                    unsafe { std::mem::transmute::<Barrier, D3D12_RESOURCE_BARRIER>(UAV_BARRIER) };
+                // SAFETY: an open list.
+                unsafe { list.list.barriers(&[barrier]) };
+            }
         }
     }
     let _ = (this, flags, control, address, size);
@@ -2326,14 +2362,27 @@ pub(crate) fn groups_asked(this: This, count: u32, asked: crate::waits::Asked) {
         crate::copystat::add(crate::copystat::C::WaitsForGroups, 1);
         match precise {
             Some(precise) => {
-                with_state(this, |_, state| state.synced(asked.stages()));
-                unsafe { crate::waits::record(precise, &crate::waits::after(asked.stages())) };
+                let mut stages = asked.stages();
+                with_state(this, |list, state| {
+                    state.synced(asked.stages());
+                    stages = state.wait(list, asked, false);
+                });
+                if stages != 0 {
+                    unsafe { crate::waits::record(precise, &crate::waits::after(stages)) };
+                }
             }
             None => {
-                with_state(this, |_, state| state.synced(crate::waits::SHADERS));
-                let barrier =
-                    unsafe { std::mem::transmute::<Barrier, D3D12_RESOURCE_BARRIER>(UAV_BARRIER) };
-                unsafe { list.list.barriers(&[barrier]) };
+                let mut stages = crate::waits::SHADERS;
+                with_state(this, |list, state| {
+                    state.synced(crate::waits::SHADERS);
+                    stages = state.wait(list, asked, true);
+                });
+                if stages != 0 {
+                    let barrier = unsafe {
+                        std::mem::transmute::<Barrier, D3D12_RESOURCE_BARRIER>(UAV_BARRIER)
+                    };
+                    unsafe { list.list.barriers(&[barrier]) };
+                }
             }
         }
     }

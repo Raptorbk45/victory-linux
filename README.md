@@ -57,6 +57,13 @@ Settings go after the mode, or in `run.conf`:
 | `VICTORY_PIPELINE_KICK=0` | A pipeline met for the first time starts at its first draw, as before, not when the title binds it in a list it is recording |
 | `VICTORY_PIPELINE_BOOST=0` | The workers make a pipeline the frame waits for at their lowest priority, as before |
 | `VICTORY_PIPELINE_WAIT_MS=500` | How long a frame's draws wait for pipelines met for the first time before they are dropped until made (default 500). Lower: shorter hitches, and what is new appears some frames late |
+| `VICTORY_QUIET_WAITS=count` | The title's waits (barriers) that have nothing to wait for. `count`: only counted, in a `quiet waits` line each second. `idle`: left out when no work of the stages they name was recorded since the list's last wait for them. `read`: also when they wait only for earlier shader stores, nothing stored since, and only reads follow. `1`: also when writes follow (Darner's `DARNER_QUIET_WAITS`, with waits that order earlier reads kept). Off by default |
+| `VICTORY_CARD_POOL=1` | Device-local buffers of 256 KiB or less are placed together in 4 MiB heaps instead of taking 256 KiB of the card each (upstream #110, where it is on by default). Off by default |
+| `VICTORY_BC7_DICTIONARY=1` | BC7 dictionary entries read as BCPack.dll reads them (upstream b73c5c5, where it is on by default: 2.1 of the title's 2.9 million BC7 blocks came out one pixel off without it). Off by default |
+| `VICTORY_LOD_SCALE=0.35` | How far detailed models reach: 1.0 (the title's) is 1,000 m, 0.1 is 145 m. 0.05 to 1.0; fewer draws, more pop-in. Off by default |
+| `VICTORY_SMALL_CULL=2.5` | Small objects go sooner the higher it is (the title's 1.0; 0.25 to 16). Off by default |
+| `VICTORY_VEHICLE_LOD_BIAS=0.5` | Simpler distant vehicles the higher it is (the title's 0.0; -2 to 4). Off by default |
+| `VICTORY_SHADER_OPT=191` | The translator's usual passes (63, the default) plus the experimental reuse of dominated raw buffer loads across blocks (upstream fd19a20). The shader cache keys include it: every pipeline is prepared again. Off by default |
 | `VICTORY_PAGES_SEEN=1` | Also move to the card title pages it was only shown, never read hot (off: they filled VRAM at 8 MB/s) |
 | `KEEP_FREE=4096` | MiB of RAM left to the rest of the system (default 8192); the game gets what is available less this, and stutters under 12 GiB |
 | `VICTORY_FSR_4K=performance` | FSR 4 to 4K, after `./setup.sh fsr4` |

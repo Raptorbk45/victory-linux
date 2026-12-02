@@ -5,6 +5,15 @@ pub(crate) const COMPUTE: u8 = 1;
 pub(crate) const DRAWS: u8 = 2;
 pub(crate) const SHADERS: u8 = COMPUTE | DRAWS;
 const UNNAMED: u8 = 4;
+/// A barrier of the call waits for more than what earlier shaders stored
+/// through unordered access: it orders earlier reads before a later write,
+/// or a render target's or a copy's writes, or what it waits for is not
+/// known. Such a wait is never left out for want of earlier stores
+/// ([`Quiet`]).
+const OTHERS: u8 = 8;
+/// What follows a barrier of the call may write what it names (its access
+/// after is not reads alone).
+const WRITERS: u8 = 16;
 
 const GLOBAL: u32 = 0;
 const TEXTURE: u32 = 1;
@@ -31,7 +40,7 @@ struct Scope {
 pub(crate) struct Asked(u8);
 
 impl Asked {
-    pub(crate) const ALL: Asked = Asked(SHADERS | UNNAMED);
+    pub(crate) const ALL: Asked = Asked(SHADERS | UNNAMED | OTHERS | WRITERS);
 
     pub(crate) unsafe fn of(count: u32, groups: *const u8) -> Asked {
         if groups.is_null() || count > MOST {
@@ -70,7 +79,7 @@ impl Asked {
     }
 
     pub(crate) fn from_word(word: u64) -> Asked {
-        Asked(word as u8 & (SHADERS | UNNAMED))
+        Asked(word as u8 & (SHADERS | UNNAMED | OTHERS | WRITERS))
     }
 
     pub(crate) fn stages(self) -> u8 {
@@ -79,6 +88,17 @@ impl Asked {
 
     pub(crate) fn named(self) -> bool {
         self.0 & UNNAMED == 0
+    }
+
+    /// Whether the call waits only for what earlier shaders stored through
+    /// unordered access ([`OTHERS`]), all of it known.
+    pub(crate) fn for_stores(self) -> bool {
+        self.0 & (UNNAMED | OTHERS) == 0
+    }
+
+    /// Whether what follows may write what the call names ([`WRITERS`]).
+    pub(crate) fn before_writers(self) -> bool {
+        self.0 & WRITERS != 0
     }
 }
 
@@ -106,7 +126,7 @@ fn waited(kind: u32, scope: Scope) -> u8 {
         }
     }
     if scope.sync_before & !(DRAWING | COMPUTING | SHADING) != 0 {
-        return SHADERS | UNNAMED;
+        return SHADERS | UNNAMED | OTHERS | WRITERS;
     }
     let mut stages = 0;
     if scope.sync_before & (COMPUTING | SHADING) != 0 {
@@ -115,7 +135,215 @@ fn waited(kind: u32, scope: Scope) -> u8 {
     if scope.sync_before & (DRAWING | SHADING) != 0 {
         stages |= DRAWS;
     }
+    if scope.access_before != UNORDERED {
+        stages |= OTHERS;
+    }
+    if !reads(scope.access_after) {
+        stages |= WRITERS;
+    }
     stages
+}
+
+/// `VICTORY_QUIET_WAITS`: what is done about the title's waits that have
+/// nothing to wait for (off by default).
+///
+/// Every barrier call of the title that waits is a global barrier on the
+/// host, where the card drains the stages named ([`after`]). Many wait for
+/// nothing: the stages they name recorded no work in the host list since
+/// its last wait for them, or no work that stores. After Darner's
+/// `DARNER_QUIET_WAITS` (a7d321b), which keeps one flag for all stages and
+/// leaves out every wait with no store before it. Here the stages are kept
+/// apart, and a wait that also orders earlier reads or other writes
+/// ([`OTHERS`]) is never left out for want of stores.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) enum Quiet {
+    /// Every wait is recorded as the title asks; nothing is counted.
+    Off,
+    /// `count`: every wait is recorded as before, and counted by what the
+    /// other modes would make of it.
+    Count,
+    /// `idle`: a wait is left out when no work of the stages it names was
+    /// recorded in the host list since the list's last wait for them (it
+    /// would wait for work that has finished), and else recorded for the
+    /// stages that did run.
+    Idle,
+    /// `read`: also left out when it waits only for earlier shader stores,
+    /// nothing stored since the last wait, and only reads follow.
+    Readers,
+    /// `1`: also when writes follow (Darner's rule).
+    /// shortcut: a draw that only read through an unordered access view is
+    /// then not waited for before a later shader writes there.
+    Stores,
+}
+
+fn quiet_mode(asked: Option<&str>) -> Quiet {
+    match asked.map(str::trim) {
+        Some("count") => Quiet::Count,
+        Some("idle") => Quiet::Idle,
+        Some("read") => Quiet::Readers,
+        Some("1") => Quiet::Stores,
+        _ => Quiet::Off,
+    }
+}
+
+/// The mode asked for with `VICTORY_QUIET_WAITS` ([`Quiet`]).
+pub(crate) fn quiet() -> Quiet {
+    static MODE: std::sync::OnceLock<Quiet> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| {
+        let asked = std::env::var("VICTORY_QUIET_WAITS").ok();
+        let mode = quiet_mode(asked.as_deref());
+        match (&asked, mode) {
+            (Some(asked), Quiet::Off) if !matches!(asked.trim(), "" | "0") => tracing::warn!(
+                asked = asked.as_str(),
+                "VICTORY_QUIET_WAITS is count, idle, read or 1: taken as off"
+            ),
+            (_, Quiet::Off) => {}
+            _ => tracing::info!(
+                ?mode,
+                "the title's waits with nothing to wait for are counted, and left out past `count` (VICTORY_QUIET_WAITS)"
+            ),
+        }
+        mode
+    })
+}
+
+/// How a wait of the title's stands ([`Unwaited::wait`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Class {
+    /// Work that stores was recorded in a stage it names.
+    Needed,
+    /// No work of the stages it names was recorded since the last wait
+    /// for them.
+    Idle,
+    /// For earlier stores alone, with work but no store recorded since,
+    /// and only reads after it.
+    BeforeReaders,
+    /// The same, with writes after it.
+    BeforeWriters,
+    /// With work but no store recorded since, and it waits for more than
+    /// stores ([`OTHERS`]): kept in every mode.
+    Others,
+}
+
+/// The stages with work recorded in a host list since the list's last wait
+/// for them: any work, and work whose shaders store to buffers or textures.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) struct Unwaited {
+    ran: u8,
+    stored: u8,
+}
+
+impl Unwaited {
+    /// Nothing is known to have been waited for (a host list's start: the
+    /// lists before it may still run).
+    pub(crate) const ALL: Unwaited = Unwaited {
+        ran: SHADERS,
+        stored: SHADERS,
+    };
+
+    /// Work of `stages` was recorded; `stores`: its shaders can store.
+    pub(crate) fn worked(&mut self, stages: u8, stores: bool) {
+        self.ran |= stages;
+        if stores {
+            self.stored |= stages;
+        }
+    }
+
+    /// A wait for `asked` under `mode`: how it stands, the stages it is
+    /// recorded for (0: it is left out), and the stages of it that had
+    /// work. `whole`: it can only be recorded for every shader (no named
+    /// barrier on the host).
+    pub(crate) fn wait(&mut self, asked: Asked, whole: bool, mode: Quiet) -> (Class, u8, u8) {
+        let stages = asked.stages();
+        let ran = stages & self.ran;
+        let class = if ran == 0 {
+            Class::Idle
+        } else if stages & self.stored != 0 {
+            Class::Needed
+        } else if !asked.for_stores() {
+            Class::Others
+        } else if asked.before_writers() {
+            Class::BeforeWriters
+        } else {
+            Class::BeforeReaders
+        };
+        let recorded = if mode < Quiet::Idle {
+            if whole { SHADERS } else { stages }
+        } else {
+            // Whether this mode takes "nothing stored" for "nothing to
+            // wait for" in a wait like this one.
+            let by_stores = asked.for_stores()
+                && (mode >= Quiet::Stores
+                    || (mode >= Quiet::Readers && !asked.before_writers()));
+            match stages & if by_stores { self.stored } else { self.ran } {
+                0 => 0,
+                _ if whole => SHADERS,
+                left => left,
+            }
+        };
+        self.ran &= !recorded;
+        self.stored &= !recorded;
+        (class, recorded, ran)
+    }
+}
+
+/// Since the last line ([`quiet_line`]): the title's waits looked at, those
+/// idle, those for stores with nothing stored before readers and before
+/// writers, those with nothing stored kept for more than stores, those left
+/// out, those recorded for fewer stages than asked, and those that asked
+/// for more stages than had work.
+static QUIET: [std::sync::atomic::AtomicU64; 8] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+
+/// A wait of the title's was looked at ([`Unwaited::wait`]): its class, the
+/// stages it asked for, those of them that had work, what it would be
+/// recorded for as asked, and what it was recorded for.
+pub(crate) fn quiet_count(class: Class, stages: u8, ran: u8, full: u8, recorded: u8) {
+    use std::sync::atomic::Ordering::Relaxed;
+    QUIET[0].fetch_add(1, Relaxed);
+    let by = match class {
+        Class::Needed => None,
+        Class::Idle => Some(1),
+        Class::BeforeReaders => Some(2),
+        Class::BeforeWriters => Some(3),
+        Class::Others => Some(4),
+    };
+    if let Some(by) = by {
+        QUIET[by].fetch_add(1, Relaxed);
+    }
+    if recorded == 0 {
+        QUIET[5].fetch_add(1, Relaxed);
+    } else if recorded != full {
+        QUIET[6].fetch_add(1, Relaxed);
+    }
+    if ran != 0 && ran != stages {
+        QUIET[7].fetch_add(1, Relaxed);
+    }
+}
+
+/// With the line of each second (`stats: second`), per frame over `frames`:
+/// what [`quiet_count`] counted. Nothing with `VICTORY_QUIET_WAITS` off.
+pub(crate) fn quiet_line(frames: f64) {
+    let mode = quiet();
+    if mode == Quiet::Off {
+        return;
+    }
+    let c = QUIET
+        .each_ref()
+        .map(|c| c.swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / frames);
+    tracing::info!(
+        target: "stats",
+        mode = ?mode,
+        waits = crate::two(c[0]),
+        idle = crate::two(c[1]),
+        stores_then_reads = crate::two(c[2]),
+        stores_then_writes = crate::two(c[3]),
+        kept_for_others = crate::two(c[4]),
+        left_out = crate::two(c[5]),
+        narrowed = crate::two(c[6]),
+        one_stage_idle = crate::two(c[7]),
+        "quiet waits"
+    );
 }
 
 #[cfg(windows)]
@@ -274,7 +502,7 @@ pub(crate) fn line(frames: f64) {
                 s.access_before,
                 s.sync_after,
                 s.access_after,
-                waited(*kind, *s)
+                waited(*kind, *s) & (SHADERS | UNNAMED)
             )
         })
         .collect();
@@ -282,4 +510,145 @@ pub(crate) fn line(frames: f64) {
         "the title's barriers per frame, sync/access before>after=stages waited for: {}",
         top.join("; ")
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL_SHADING: u32 = 0x1000;
+    const UAV: u32 = 0x10;
+    const SRV: u32 = 0x80;
+
+    fn scope(sync_before: u32, access_before: u32, sync_after: u32, access_after: u32) -> Scope {
+        Scope {
+            sync_before,
+            sync_after,
+            access_before,
+            access_after,
+        }
+    }
+
+    /// The shapes of the title's barriers (run thin-diag), by what else
+    /// they wait for.
+    #[test]
+    fn a_barrier_says_what_else_it_waits_for() {
+        // Stores, then reads: for the stores alone.
+        let b = scope(ALL_SHADING, UAV, ALL_SHADING, SRV);
+        assert_eq!(waited(BUFFER, b), SHADERS);
+        // Stores, then stores.
+        let b = scope(ALL_SHADING, UAV, ALL_SHADING, UAV);
+        assert_eq!(waited(BUFFER, b), SHADERS | WRITERS);
+        // Reads, then stores: the reads are waited for.
+        let b = scope(ALL_SHADING, SRV, ALL_SHADING, UAV);
+        assert_eq!(waited(BUFFER, b), SHADERS | OTHERS | WRITERS);
+        // Indirect arguments read, then stores.
+        let b = scope(0x800, 0x200, ALL_SHADING, UAV);
+        assert_eq!(waited(BUFFER, b), COMPUTE | OTHERS | WRITERS);
+        // A render target, then unordered access.
+        let b = scope(0x40, 0x8, ALL_SHADING, UAV);
+        assert_eq!(waited(TEXTURE, b), DRAWS | OTHERS | WRITERS);
+        // Compute's stores, then compute (the title's global barrier).
+        let b = scope(0x80, UAV, 0x80, UAV);
+        assert_eq!(waited(GLOBAL, b), COMPUTE | WRITERS);
+        // A copy before: not named.
+        let b = scope(0x200, 0x400, ALL_SHADING, SRV);
+        assert_eq!(waited(BUFFER, b), SHADERS | UNNAMED | OTHERS | WRITERS);
+        // Reads on both sides, and nothing before: no wait.
+        assert_eq!(waited(BUFFER, scope(ALL_SHADING, SRV, ALL_SHADING, SRV)), 0);
+        assert_eq!(waited(BUFFER, scope(0, 0x8000_0000, ALL_SHADING, UAV)), 0);
+    }
+
+    #[test]
+    fn what_a_call_asks_survives_its_word() {
+        let asked = Asked(SHADERS | OTHERS | WRITERS);
+        assert_eq!(Asked::from_word(asked.word()), asked);
+        assert!(!asked.for_stores() && asked.before_writers());
+        assert!(Asked(SHADERS).for_stores() && !Asked(SHADERS).before_writers());
+        assert!(!Asked::ALL.for_stores() && Asked::ALL.before_writers() && !Asked::ALL.named());
+        assert_eq!(Asked::from_word(u64::MAX), Asked::ALL);
+    }
+
+    #[test]
+    fn the_quiet_mode_is_parsed() {
+        assert_eq!(quiet_mode(None), Quiet::Off);
+        assert_eq!(quiet_mode(Some("0")), Quiet::Off);
+        assert_eq!(quiet_mode(Some("count")), Quiet::Count);
+        assert_eq!(quiet_mode(Some("idle")), Quiet::Idle);
+        assert_eq!(quiet_mode(Some("read")), Quiet::Readers);
+        assert_eq!(quiet_mode(Some(" 1 ")), Quiet::Stores);
+        assert_eq!(quiet_mode(Some("yes")), Quiet::Off);
+    }
+
+    #[test]
+    fn counting_records_every_wait_as_asked() {
+        let mut u = Unwaited::default();
+        assert_eq!(u.wait(Asked(SHADERS), false, Quiet::Count), (Class::Idle, SHADERS, 0));
+        assert_eq!(u.wait(Asked(COMPUTE), true, Quiet::Count), (Class::Idle, SHADERS, 0));
+        u.worked(DRAWS, false);
+        let w = u.wait(Asked(SHADERS | WRITERS), false, Quiet::Count);
+        assert_eq!(w, (Class::BeforeWriters, SHADERS, DRAWS));
+    }
+
+    #[test]
+    fn a_wait_is_idle_when_nothing_of_its_stages_ran() {
+        let mut u = Unwaited::ALL;
+        // The list's first wait is kept, for the stages it asks for.
+        assert_eq!(u.wait(Asked(COMPUTE), false, Quiet::Idle), (Class::Needed, COMPUTE, COMPUTE));
+        // Again with nothing between: left out.
+        assert_eq!(u.wait(Asked(COMPUTE), false, Quiet::Idle), (Class::Idle, 0, 0));
+        // The draws before the list's first wait for them are still waited for.
+        assert_eq!(u.wait(Asked(SHADERS), false, Quiet::Idle), (Class::Needed, DRAWS, DRAWS));
+        assert_eq!(u.wait(Asked(SHADERS), false, Quiet::Idle), (Class::Idle, 0, 0));
+        // A draw that stores nothing is waited for all the same.
+        u.worked(DRAWS, false);
+        let w = u.wait(Asked(SHADERS), false, Quiet::Idle);
+        assert_eq!(w, (Class::BeforeReaders, DRAWS, DRAWS));
+        // A wait that is whole or nothing.
+        u.worked(COMPUTE, true);
+        assert_eq!(u.wait(Asked::ALL, true, Quiet::Idle), (Class::Needed, SHADERS, COMPUTE));
+        assert_eq!(u.wait(Asked::ALL, true, Quiet::Idle), (Class::Idle, 0, 0));
+    }
+
+    #[test]
+    fn a_wait_for_stores_is_left_out_when_nothing_stored() {
+        let stores_then_reads = Asked(SHADERS);
+        let stores_then_writes = Asked(SHADERS | WRITERS);
+        let reads_then_writes = Asked(SHADERS | OTHERS | WRITERS);
+        for (mode, reads, writes) in [
+            (Quiet::Idle, DRAWS, DRAWS),
+            (Quiet::Readers, 0, DRAWS),
+            (Quiet::Stores, 0, 0),
+        ] {
+            let drew = |stores: bool| {
+                let mut u = Unwaited::default();
+                u.worked(DRAWS, stores);
+                u
+            };
+            let w = drew(false).wait(stores_then_reads, false, mode);
+            assert_eq!(w, (Class::BeforeReaders, reads, DRAWS), "{mode:?}");
+            let w = drew(false).wait(stores_then_writes, false, mode);
+            assert_eq!(w, (Class::BeforeWriters, writes, DRAWS), "{mode:?}");
+            // Earlier reads before a later write are always waited for.
+            let w = drew(false).wait(reads_then_writes, false, mode);
+            assert_eq!(w, (Class::Others, DRAWS, DRAWS), "{mode:?}");
+            // And so is a draw that stores.
+            let w = drew(true).wait(stores_then_reads, false, mode);
+            assert_eq!(w, (Class::Needed, DRAWS, DRAWS), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_wait_left_out_for_stores_leaves_the_draws_unwaited() {
+        let mut u = Unwaited::default();
+        u.worked(DRAWS, false);
+        u.worked(COMPUTE, true);
+        // Recorded for compute alone: no draw stored.
+        let w = u.wait(Asked(SHADERS | WRITERS), false, Quiet::Stores);
+        assert_eq!(w, (Class::Needed, COMPUTE, SHADERS));
+        // The draws are still there for a wait that orders their reads.
+        let reads = Asked(SHADERS | OTHERS | WRITERS);
+        assert_eq!(u.wait(reads, false, Quiet::Stores), (Class::Others, DRAWS, DRAWS));
+        assert_eq!(u.wait(reads, false, Quiet::Stores), (Class::Idle, 0, 0));
+    }
 }
