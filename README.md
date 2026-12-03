@@ -6,10 +6,14 @@ console shares it, so nothing is copied back and forth every frame.
 
 No game files in here. Bring your own dump.
 
-## Status (2026-12-02)
+## Status (2026-12-03)
 
-**24.3 fps average in the Jason shootout, 30 fps in the window scene** —
-Series S 720p → 1080p with FSR 4, no ray tracing.
+**About 34 fps in the boat and jail scenes, 30 fps or more in 89 % of the
+seconds of a four-minute run** — the Series S profile, 720p → 1080p with
+FSR 4, the title's LOD settings lowered, no ray tracing. The boat scene ran
+at about 28 fps on the Series X profile without the LOD settings. The Jason
+shootout has not been measured with these defaults (24.3 fps on the Series X
+profile, 2026-12-02).
 
 Tested on: Ryzen 5 5600X (6C/12T), 32 GB DDR4, **Radeon RX 7700 XT**
 (RDNA3, 12 GB), CachyOS (kernel 7.3.4), Hyprland/Wayland, Wine + vkd3d-proton.
@@ -17,9 +21,14 @@ Tested on: Ryzen 5 5600X (6C/12T), 32 GB DDR4, **Radeon RX 7700 XT**
 What made it: the split (`VICTORY_TITLE_CARD_MB=3072` + `VICTORY_SPLIT=1`, the
 upstream issue #14 fix), the page mover (`VICTORY_PAGES=1`, the title's VRAM
 3,053 → 144 MB), the pipeline queue (`23d9ce8`, the hitches over 100 ms: 174 →
-6), FSR 4 (`VICTORY_FFX_SCALE=0.667`, the Series S 720p → 1080p) and
-`VICTORY_TITLE_FPS=60` (no 2 s outliers). Ray tracing off
-(`VICTORY_BVH_HARDWARE=0`).
+6), the Series S profile (`CONSOLE=series-s`: a lighter frame) and the title's
+own LOD settings (`VICTORY_LOD_SCALE=0.35`, `VICTORY_SMALL_CULL=2.5`,
+`VICTORY_VEHICLE_LOD_BIAS=0.5`: fewer draws and far fewer long frames). Ray
+tracing off.
+
+`run.sh` sets all of it by default now (see "Defaults"). What was measured,
+what was ruled out and what is still open (trees and grass that flicker,
+textures that wait for their upload): `docs/profiling-2026-12-02.md`.
 
 ## Run
 
@@ -33,6 +42,30 @@ echo 'GAME=/path/to/your/dump' > run.conf
 `setup.sh` fetches and builds Mesa, vkd3d-proton, a wineserver for your Wine,
 the Windows SDK and VIctory itself. It names any tool it misses.
 Saves, caches and logs stay in `local/`.
+
+## Defaults
+
+`run.sh play` runs with what measured best on the machine above. `run.conf`
+and `VAR=value` arguments replace any of it.
+
+| Default | Why |
+|---------|-----|
+| `CONSOLE=series-s` | The Series S profile, a lighter frame than Series X (`CONSOLE=series-x` for that one). `VICTORY_FFX_SCALE` is left out on it: the title renders at 2/3 by itself and another scale crashes it (upstream issue #140) |
+| `VICTORY_OUTPUT=1920x1080` | 1080p out, 720p rendered |
+| `VICTORY_BVH_BUILDER=0`, `VICTORY_BVH_HARDWARE=0` | No ray tracing |
+| `VICTORY_AMBIENT=constant:0.8` | A constant in place of the indirect light the title traces rays for. Without ray tracing and without it, faces came out black or green at times; the one run that had it showed none (it had `VICTORY_IN_PLACE_ALONE=wrote` too, so which of the two did it is not told apart). `VICTORY_AMBIENT=1` is the estimate worked out from the frame, not tried here |
+| `VICTORY_TITLE_CARD_MB=3072`, `VICTORY_SPLIT=1`, `VICTORY_PAGES=1` | The split and the page mover, sized for a 12 GiB card |
+| `VICTORY_LOD_SCALE=0.35`, `VICTORY_SMALL_CULL=2.5`, `VICTORY_VEHICLE_LOD_BIAS=0.5` | The title's LOD settings: fewer draws, more pop-in (`1`, `1` and `0` are the title's own) |
+| `VICTORY_FRAME_INTERVAL_MS=0` | No frame limit of ours (`33.333` for a steady 30) |
+
+The runs measured also had, in the title's own `settings.xml`
+(`local/data/<title>/storage/settings/`, edited with the title closed),
+`rtDynamicShadows` at `false` and `desiredFPS` and `frameRateLimit` at 60.
+Nothing sets those for you, and with `VICTORY_FRAME_INTERVAL_MS=0` the frame
+rate ones change nothing.
+
+The settings below that say "off by default" speak of the program: `run.sh`
+turns on the ones in this table.
 
 ## The cores and threads
 
@@ -88,6 +121,11 @@ Settings go after the mode, or in `run.conf`:
 | `VICTORY_SKIP_BINK=1` | Skip the title's movies that play once (logos, intro); `all` skips the looping menu backgrounds too (they stay dark). Off by default |
 | `VICTORY_DSTORAGE_WORKERS=3` | How many threads unpack what the title streams in (default: one per processor, 8 at most) |
 | `VICTORY_DSTORAGE_PRIORITY=0` | Their priority, -2 to 2 (default -1, below normal) |
+| `VICTORY_IN_PLACE_ALONE=wrote` | An indirect draw or dispatch whose arguments are read in place lets go of the batch of clamped arguments open in its list when a shader that writes buffers was recorded after it, and a new one is clamped there (upstream pull request 121). `1`: no batch at all for them. It cost 3 to 6 ms a frame here and did not settle the flicker of trees and grass. Off by default |
+| `VICTORY_STRANDS_HEAT=1` | The two buffers the hair program (`CS_InterpolateStrands`) picks from the view heap are heated, so their pages go to the card. With those pages on the card its dispatches went from 3-5.6 ms to 0.4-0.7 ms in RGP; the frame did not change. Off by default |
+| `VICTORY_QUIET_WAITS=none` | A measurement: every wait of the title is left out, whatever it waits for. The picture breaks |
+| `VICTORY_WAIT_CENSUS=1` | With `VICTORY_QUIET_WAITS=count`: every 10 s a `wait census` line, the title's waits by the programs recorded before and after them |
+| `VICTORY_SKIP_FAMILIES_FILE=<file>` | A measurement: the file holds beginnings of the title's program names (`CS_RaytracingResolve`, `MS_VS_CascadeShadows`) between commas or lines; it is read again every second and the draws and dispatches of the pipelines named so are left out meanwhile. For telling what each family costs a frame with the game running and the camera still |
 | `MUTE=1` | No sound |
 
 ## Patches

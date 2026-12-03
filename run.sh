@@ -22,7 +22,15 @@ for dev in /sys/bus/pci/devices/*; do
   fi
 done
 for k in $(env | grep -o '^VICTORY_[A-Z0-9_]*'); do unset "$k"; done
-export VICTORY_BVH_BUILDER=1 VICTORY_BVH_IN_PLACE=1
+export VICTORY_BVH_IN_PLACE=1
+# The defaults: what measured best on a Ryzen 5 5600X with a Radeon RX 7700 XT
+# of 12 GiB (README, "Defaults"; docs/profiling-2026-12-02.md). run.conf and
+# VAR=value arguments come after and replace any of them.
+export VICTORY_BVH_BUILDER=0 VICTORY_BVH_HARDWARE=0
+export VICTORY_OUTPUT=1920x1080 VICTORY_FRAME_INTERVAL_MS=0
+export VICTORY_TITLE_CARD_MB=3072 VICTORY_SPLIT=1 VICTORY_PAGES=1
+export VICTORY_LOD_SCALE=0.35 VICTORY_SMALL_CULL=2.5 VICTORY_VEHICLE_LOD_BIAS=0.5
+export VICTORY_AMBIENT=constant:0.8
 mkdir -p "$state/cache" "$state/data" "$state/run" "$state/mesa-cache" "$state/vkd3d-cache"
 export WINEDLLOVERRIDES='mmdevapi=b;d3d12,d3d12core,dxgi=n;d3dcompiler_47=n,b;winemenubuilder.exe=d'
 export VICTORY_GAME_DIR=$(win "$GAME") VICTORY_CACHE_DIR=$(win "$state/cache") VICTORY_DATA_DIR=$(win "$state/data")
@@ -46,6 +54,12 @@ if [ -f "$root/run.conf" ]; then
   set +a
 fi
 for kv in "$@"; do case "$kv" in *=*) export "$kv";; esac; done
+# On the Series S profile the title's upscaler renders at 2/3 by itself, and
+# another VICTORY_FFX_SCALE crashes it some 50 s in (upstream issue #140).
+if [ "${CONSOLE:-series-s}" = series-s ] && [ -n "${VICTORY_FFX_SCALE+x}" ]; then
+  echo "note: VICTORY_FFX_SCALE=${VICTORY_FFX_SCALE} is left out on the Series S profile (the title renders at 2/3 by itself)"
+  unset VICTORY_FFX_SCALE
+fi
 if [ "${VICTORY_NATIVE_COMPUTE:-}" = 1 ] && [ -z "${VICTORY_NATIVE_COMPUTE_ONLY:-}" ]; then
   export VICTORY_NATIVE_COMPUTE_ONLY=$(win "$root/config/native-compute.txt")
 fi
@@ -76,7 +90,7 @@ cd "$root"
 case "$mode" in
   shaders) args=(shaders "$(win "$GAME/shaders.rpf")");;
   warm) args=(warm --used);;
-  play) args=(run "$(win "$GAME/game_scarlett_master.exe")" --execute --console "${CONSOLE:-series-x}");;
+  play) args=(run "$(win "$GAME/game_scarlett_master.exe")" --execute --console "${CONSOLE:-series-s}");;
 esac
 exec systemd-run --user --scope --collect -q --unit "um-$mode-$$" -p "MemoryMax=${cap}M" -p MemorySwapMax=2G -- \
   unshare -rnm --propagation private "$root/tools/play-wine.sh" "$exe" "${args[@]}"
