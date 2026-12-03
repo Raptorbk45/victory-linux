@@ -1,0 +1,67 @@
+dxil_hash	name	categoria	final	pct	VALU	SALU	MEM
+68104244ed09848e	MS_VS_TransformD_c5fd36bb	A vista: búsqueda (registro/tabla/bloque/descriptor)	575	27.2	8	567	0
+68104244ed09848e	MS_VS_TransformD_c5fd36bb	B vista: chequeo de límites por acceso	203	9.6	10	193	0
+68104244ed09848e	MS_VS_TransformD_c5fd36bb	C constantes: cargas escalares de datos	98	4.6	0	98	0
+68104244ed09848e	MS_VS_TransformD_c5fd36bb	D memoria vectorial / LDS / export	19	0.9	0	0	19
+68104244ed09848e	MS_VS_TransformD_c5fd36bb	E dirección/offset propio	129	6.1	28	101	0
+68104244ed09848e	MS_VS_TransformD_c5fd36bb	F valor (trabajo del shader)	481	22.7	381	100	0
+68104244ed09848e	MS_VS_TransformD_c5fd36bb	G control (saltos, EXEC, condiciones)	62	2.9	4	58	0
+68104244ed09848e	MS_VS_TransformD_c5fd36bb	H copias (RA/phi, SCC)	131	6.2	29	102	0
+68104244ed09848e	MS_VS_TransformD_c5fd36bb	I derrame SGPR (v_writelane/v_readlane)	0	0.0	0	0	0
+68104244ed09848e	MS_VS_TransformD_c5fd36bb	J s_delay_alu (RDNA3)	294	13.9	0	294	0
+68104244ed09848e	MS_VS_TransformD_c5fd36bb	K esperas (waitcnt/clause/nop)	123	5.8	0	123	0
+172b41131a67e744	MS_VS_Transform_4dbafe93	A vista: búsqueda (registro/tabla/bloque/descriptor)	512	21.8	4	508	0
+172b41131a67e744	MS_VS_Transform_4dbafe93	B vista: chequeo de límites por acceso	155	6.6	10	145	0
+172b41131a67e744	MS_VS_Transform_4dbafe93	C constantes: cargas escalares de datos	89	3.8	0	89	0
+172b41131a67e744	MS_VS_Transform_4dbafe93	D memoria vectorial / LDS / export	30	1.3	0	0	30
+172b41131a67e744	MS_VS_Transform_4dbafe93	E dirección/offset propio	149	6.3	36	113	0
+172b41131a67e744	MS_VS_Transform_4dbafe93	F valor (trabajo del shader)	753	32.1	648	105	0
+172b41131a67e744	MS_VS_Transform_4dbafe93	G control (saltos, EXEC, condiciones)	58	2.5	3	55	0
+172b41131a67e744	MS_VS_Transform_4dbafe93	H copias (RA/phi, SCC)	159	6.8	56	103	0
+172b41131a67e744	MS_VS_Transform_4dbafe93	I derrame SGPR (v_writelane/v_readlane)	0	0.0	0	0	0
+172b41131a67e744	MS_VS_Transform_4dbafe93	J s_delay_alu (RDNA3)	315	13.4	0	315	0
+172b41131a67e744	MS_VS_Transform_4dbafe93	K esperas (waitcnt/clause/nop)	127	5.4	0	127	0
+9b71eab7691c71b8	MS_VS_CascadeShadows_drawTexture_65459485	A vista: búsqueda (registro/tabla/bloque/descriptor)	465	38.2	25	440	0
+9b71eab7691c71b8	MS_VS_CascadeShadows_drawTexture_65459485	B vista: chequeo de límites por acceso	64	5.3	34	30	0
+9b71eab7691c71b8	MS_VS_CascadeShadows_drawTexture_65459485	C constantes: cargas escalares de datos	32	2.6	0	32	0
+9b71eab7691c71b8	MS_VS_CascadeShadows_drawTexture_65459485	D memoria vectorial / LDS / export	23	1.9	0	0	23
+9b71eab7691c71b8	MS_VS_CascadeShadows_drawTexture_65459485	E dirección/offset propio	42	3.5	25	17	0
+9b71eab7691c71b8	MS_VS_CascadeShadows_drawTexture_65459485	F valor (trabajo del shader)	139	11.4	138	1	0
+9b71eab7691c71b8	MS_VS_CascadeShadows_drawTexture_65459485	G control (saltos, EXEC, condiciones)	121	9.9	12	109	0
+9b71eab7691c71b8	MS_VS_CascadeShadows_drawTexture_65459485	H copias (RA/phi, SCC)	91	7.5	15	76	0
+9b71eab7691c71b8	MS_VS_CascadeShadows_drawTexture_65459485	I derrame SGPR (v_writelane/v_readlane)	0	0.0	0	0	0
+9b71eab7691c71b8	MS_VS_CascadeShadows_drawTexture_65459485	J s_delay_alu (RDNA3)	182	15.0	0	182	0
+9b71eab7691c71b8	MS_VS_CascadeShadows_drawTexture_65459485	K esperas (waitcnt/clause/nop)	58	4.8	0	58	0
+a1d865bdfb3559eb	CS_PedStandardSkinning_3_15f19d85	A vista: búsqueda (registro/tabla/bloque/descriptor)	1226	13.1	688	538	0
+a1d865bdfb3559eb	CS_PedStandardSkinning_3_15f19d85	B vista: chequeo de límites por acceso	951	10.1	874	77	0
+a1d865bdfb3559eb	CS_PedStandardSkinning_3_15f19d85	C constantes: cargas escalares de datos	57	0.6	0	57	0
+a1d865bdfb3559eb	CS_PedStandardSkinning_3_15f19d85	D memoria vectorial / LDS / export	997	10.6	0	0	997
+a1d865bdfb3559eb	CS_PedStandardSkinning_3_15f19d85	E dirección/offset propio	602	6.4	417	185	0
+a1d865bdfb3559eb	CS_PedStandardSkinning_3_15f19d85	F valor (trabajo del shader)	2837	30.2	2698	139	0
+a1d865bdfb3559eb	CS_PedStandardSkinning_3_15f19d85	G control (saltos, EXEC, condiciones)	472	5.0	84	388	0
+a1d865bdfb3559eb	CS_PedStandardSkinning_3_15f19d85	H copias (RA/phi, SCC)	227	2.4	33	194	0
+a1d865bdfb3559eb	CS_PedStandardSkinning_3_15f19d85	I derrame SGPR (v_writelane/v_readlane)	0	0.0	0	0	0
+a1d865bdfb3559eb	CS_PedStandardSkinning_3_15f19d85	J s_delay_alu (RDNA3)	1005	10.7	0	1005	0
+a1d865bdfb3559eb	CS_PedStandardSkinning_3_15f19d85	K esperas (waitcnt/clause/nop)	1006	10.7	0	1006	0
+8f127118e842fa35	PS_DeferredTextured_c5fd36bb	A vista: búsqueda (registro/tabla/bloque/descriptor)	762	27.3	0	762	0
+8f127118e842fa35	PS_DeferredTextured_c5fd36bb	B vista: chequeo de límites por acceso	204	7.3	0	204	0
+8f127118e842fa35	PS_DeferredTextured_c5fd36bb	C constantes: cargas escalares de datos	92	3.3	0	92	0
+8f127118e842fa35	PS_DeferredTextured_c5fd36bb	D memoria vectorial / LDS / export	17	0.6	0	0	17
+8f127118e842fa35	PS_DeferredTextured_c5fd36bb	E dirección/offset propio	18	0.6	0	18	0
+8f127118e842fa35	PS_DeferredTextured_c5fd36bb	F valor (trabajo del shader)	954	34.2	828	107	19
+8f127118e842fa35	PS_DeferredTextured_c5fd36bb	G control (saltos, EXEC, condiciones)	65	2.3	6	59	0
+8f127118e842fa35	PS_DeferredTextured_c5fd36bb	H copias (RA/phi, SCC)	172	6.2	21	151	0
+8f127118e842fa35	PS_DeferredTextured_c5fd36bb	I derrame SGPR (v_writelane/v_readlane)	0	0.0	0	0	0
+8f127118e842fa35	PS_DeferredTextured_c5fd36bb	J s_delay_alu (RDNA3)	368	13.2	0	368	0
+8f127118e842fa35	PS_DeferredTextured_c5fd36bb	K esperas (waitcnt/clause/nop)	140	5.0	0	140	0
+071749f385c35640	CS_RaytracingResolve_c2566347	A vista: búsqueda (registro/tabla/bloque/descriptor)	2920	22.0	300	2620	0
+071749f385c35640	CS_RaytracingResolve_c2566347	B vista: chequeo de límites por acceso	1130	8.5	322	808	0
+071749f385c35640	CS_RaytracingResolve_c2566347	C constantes: cargas escalares de datos	250	1.9	0	250	0
+071749f385c35640	CS_RaytracingResolve_c2566347	D memoria vectorial / LDS / export	206	1.6	0	0	206
+071749f385c35640	CS_RaytracingResolve_c2566347	E dirección/offset propio	585	4.4	234	351	0
+071749f385c35640	CS_RaytracingResolve_c2566347	F valor (trabajo del shader)	3421	25.8	2943	478	0
+071749f385c35640	CS_RaytracingResolve_c2566347	G control (saltos, EXEC, condiciones)	647	4.9	84	562	1
+071749f385c35640	CS_RaytracingResolve_c2566347	H copias (RA/phi, SCC)	921	6.9	37	884	0
+071749f385c35640	CS_RaytracingResolve_c2566347	I derrame SGPR (v_writelane/v_readlane)	591	4.5	591	0	0
+071749f385c35640	CS_RaytracingResolve_c2566347	J s_delay_alu (RDNA3)	1978	14.9	0	1978	0
+071749f385c35640	CS_RaytracingResolve_c2566347	K esperas (waitcnt/clause/nop)	614	4.6	0	614	0
