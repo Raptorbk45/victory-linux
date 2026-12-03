@@ -364,3 +364,43 @@ it says 29 now.
 3. Whether the constant costs frame time against the estimate: two runs at
    one spot with the camera still.
 4. The flicker of trees and grass with one translating thread.
+
+## The run of 3 December with `VICTORY_RESERVE_RELEASE=1`
+
+One run, 9.5 minutes in the world: the defaults of the run above and the
+switch. The shootout is its last 3.5 minutes (8 in the run above).
+
+- The room was given back 24 s into the world, with the render targets at
+  1,079 MB: under the 1.5 GiB that gives it back without the switch, as
+  worked out from the sweep the day before.
+- Texture blocks alive: 106, against 76 to 77. Some 1.9 GB more of textures
+  on the card.
+- The letting go hardly fell: 750 MB a minute in the boat and jail (880 in
+  the run above), 2,230 in the shootout (2,400), and 6 blocks being emptied
+  the whole run as before. With the room given back the card fills with
+  textures and comes under the sweep's lines again, this time for what it
+  does hold.
+
+At the same draws, against the run above:
+
+| Draws a frame | fps before | fps with it | Seconds with a frame of 100 ms or more, before | with it |
+|---|---|---|---|---|
+| 2,000 to 3,000 | 30.4 | 29.7 | 7 % | 6 % |
+| 3,000 to 4,000 | 28.9 | 28.5 | 2 % | 2 % |
+| 4,000 to 5,000 | 24.0 | 24.7 | 27 % | 16 % |
+| 5,000 to 6,000 | 22.7 | 23.6 | 19 % | 17 % |
+| over 6,000 | 20.6 | 21.6 | 30 % | 25 % |
+
+The boat and jail: the same. The shootout: about 1 fps more, frames over
+50 ms from 4.4 to 2.8 a second at 5,000 to 6,000 draws and from 6.0 to 4.4
+above, preparing 7.0 ms a frame against 8.7. One run against one, and 1 fps
+is within what one run differs from the next; the direction is the same in
+the three heavy rows. Frames of 200 ms or more: 9 against 8, so no sign of
+the card's memory running over. The switch is a default of `run.sh` now.
+
+Still open here: how many of the copies let go are asked for again at once
+(`VICTORY_ROOM_TIMING=1`, `VICTORY_CARD_ACCOUNTING=2` say). If many, the
+sweep's idle times (2 to 4 s) are too short; if few, the letting go is the
+title's own streaming and there is nothing to win there. The warning
+`a queue still stood at a wait at a present: it was not met` came once
+again.

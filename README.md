@@ -66,6 +66,7 @@ and `VAR=value` arguments replace any of it.
 | `VICTORY_LOD_SCALE=0.35`, `VICTORY_SMALL_CULL=2.5`, `VICTORY_VEHICLE_LOD_BIAS=0.5` | The title's LOD settings: fewer draws, more pop-in (`1`, `1` and `0` are the title's own) |
 | `VICTORY_LOW_SHADOWS=1024`, `VICTORY_SHADOW_CASCADES=2`, `VICTORY_WORLD_DIST_SCALE=0.45`, `VICTORY_LOW_VOLUMETRIC=1`, `VICTORY_VOLUMETRIC_QUALITY=2`, `VICTORY_TREE_QUALITY=2` | The title's engine settings, the "medium" of upstream pull request 211: a smaller shadow map, two shadow cascades of four, nearer LOD distances, lighter volumetrics and trees. An empty value (`VICTORY_LOW_SHADOWS=`) leaves one at the title's own |
 | `VICTORY_LATE_FENCE=1` | Upstream pull request 212 (`0` turns it off) |
+| `VICTORY_RESERVE_RELEASE=1` | The room kept for render targets goes back to textures 20 s into the world: some 1.9 GB more of textures on a 12 GiB card with the Series S profile, fewer long frames in the shootout (`0` turns it off) |
 | `VICTORY_FRAME_INTERVAL_MS=0` | No frame limit of ours (`33.333` for a steady 30) |
 
 The runs measured also had, in the title's own `settings.xml`
@@ -145,7 +146,7 @@ Settings go after the mode, or in `run.conf`:
 | `VICTORY_TREE_QUALITY=2`, `VICTORY_TREE_TESS=0`, `VICTORY_FOLIAGE_TIER=0` | The tree LOD tier, 0 to 3; no tree tessellation; the lowest foliage distance tier |
 | `VICTORY_TESS_LOW=1`, `VICTORY_ITER_TIER=0` | Tessellation and deep surfaces at Low; the subsystems' iteration counts at Low |
 | `VICTORY_WORLD_DIST_SCALE=0.45` | The world's LOD distances scaled, 0.05 to 1.0 |
-| `VICTORY_RESERVE_RELEASE=1` | The room kept for render targets (3 GiB less what they hold) goes back to textures once the world has been drawn for 20 s and the targets have not grown for 20 s, for good. Without it the room comes back only when the targets hold 1.5 GiB, which the Series S profile's never do (upstream pull request 216, its first switch). Not measured yet. Off by default |
+| `VICTORY_RESERVE_RELEASE=1` | The room kept for render targets (3 GiB less what they hold) goes back to textures once the world has been drawn for 20 s and the targets have not grown for 20 s, for good. Without it the room comes back only when the targets hold 1.5 GiB, which the Series S profile's never do (upstream pull request 216, its first switch). One run with it: `docs/profiling-2026-12-02.md`. Off by default |
 | `MUTE=1` | No sound |
 
 ## Patches

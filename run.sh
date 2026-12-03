@@ -36,6 +36,9 @@ export VICTORY_AMBIENT=constant:0.8
 export VICTORY_LATE_FENCE=1
 export VICTORY_LOW_SHADOWS=1024 VICTORY_SHADOW_CASCADES=2 VICTORY_WORLD_DIST_SCALE=0.45
 export VICTORY_LOW_VOLUMETRIC=1 VICTORY_VOLUMETRIC_QUALITY=2 VICTORY_TREE_QUALITY=2
+# The room kept for render targets goes back to textures (the Series S
+# profile's targets never reach the size that gives it back otherwise).
+export VICTORY_RESERVE_RELEASE=1
 mkdir -p "$state/cache" "$state/data" "$state/run" "$state/mesa-cache" "$state/vkd3d-cache"
 export WINEDLLOVERRIDES='mmdevapi=b;d3d12,d3d12core,dxgi=n;d3dcompiler_47=n,b;winemenubuilder.exe=d'
 export VICTORY_GAME_DIR=$(win "$GAME") VICTORY_CACHE_DIR=$(win "$state/cache") VICTORY_DATA_DIR=$(win "$state/data")
