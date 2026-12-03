@@ -71,6 +71,15 @@ pub(crate) struct Shader {
     pub(crate) probe: Option<crate::lightprobe::Role>,
     #[cfg(windows)]
     pub(crate) bake: bool,
+    /// `CS_InterpolateStrands` (hair): two of its buffers are picked from
+    /// the view heap by indices its instance record holds, so no table
+    /// names them (`crate::draw::State::strands_heat`).
+    #[cfg(windows)]
+    pub(crate) strands: bool,
+    /// The title's name for it, numbered (`crate::waits::family`): the same
+    /// for every variant, for the census of waits.
+    #[cfg(windows)]
+    pub(crate) family: u32,
     #[cfg(windows)]
     translated: OnceLock<Option<Translated>>,
 }
@@ -108,6 +117,18 @@ pub(crate) fn kept() -> [u64; 7] {
     ]
 }
 
+/// Whether `this` has a shader of a family left out now
+/// (`VICTORY_SKIP_FAMILIES_FILE`, `crate::waits::skip_reload`).
+#[cfg(windows)]
+pub(crate) fn family_skipped(this: This) -> bool {
+    crate::waits::skipping()
+        && !this.is_null()
+        && pipeline(this)
+            .shaders
+            .iter()
+            .any(|shader| crate::waits::family_skipped(shader.family))
+}
+
 /// The shared container for `bytes`.
 fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
     let full = blake3::hash(bytes);
@@ -137,6 +158,13 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
                 #[cfg(windows)]
                 bake: stage == "pixel"
                     && crate::draw::BAKE_PIXEL_SHADERS.contains(&&full.to_hex()[..16]),
+                #[cfg(windows)]
+                strands: stage == "compute" && {
+                    let name = b"CS_InterpolateStrands";
+                    bytes.windows(name.len()).any(|w| w == name)
+                },
+                #[cfg(windows)]
+                family: crate::waits::family(bytes),
                 #[cfg(windows)]
                 translated: OnceLock::new(),
             })

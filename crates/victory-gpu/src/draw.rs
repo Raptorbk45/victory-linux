@@ -673,6 +673,13 @@ pub(crate) struct State {
     /// The stages with work recorded in the host list since its last wait
     /// for them ([`State::wait`], `VICTORY_QUIET_WAITS`).
     unwaited: crate::waits::Unwaited,
+    /// `VICTORY_WAIT_CENSUS`: the family of the work recorded last, the
+    /// works recorded since the list's last wait, and the wait recorded
+    /// last if no work followed it yet (the family before it, the works
+    /// before it, its class).
+    census_before: Option<u32>,
+    census_works: u32,
+    census_waited: Option<(Option<u32>, u32, crate::waits::Class)>,
     /// The user data bound last, of the last stage that has some (for the
     /// report of a removed device, `crate::host::indirects`).
     #[cfg(feature = "diagnostics")]
@@ -1759,6 +1766,80 @@ impl State {
         }
     }
 
+    /// `VICTORY_STRANDS_HEAT=1`: the hair program (`CS_InterpolateStrands`)
+    /// picks two of its buffers from the view heap by indices its instance
+    /// record holds, so no table names them, [`Self::scan`] never heats them
+    /// and their pages stay in the PC's memory, where the card reads them
+    /// over the bus (RGP, 2 Dec 2026: 2 to 5.6 ms a dispatch; 0.4 to 0.7
+    /// with the pages on the card). This heats what the two views cover, as
+    /// `scan` does for the views a table names. From the native code of its
+    /// 80 variants: the instances are descriptor 21 of the table at root
+    /// parameter 0 (byte 0x2a0), a record is 0x150 bytes, the record is
+    /// constant 3 of root parameter 1, and the heap indices are the dwords
+    /// at 0x120 and 0xe0 of the record.
+    fn strands_heat(&self, compute: bool) {
+        const INSTANCES: u64 = 0x2a0;
+        const RECORD: u64 = 0x150;
+        const PICKS: [u64; 2] = [0x120, 0xe0];
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*ON.get_or_init(|| std::env::var_os("VICTORY_STRANDS_HEAT").is_some_and(|v| v == "1"))
+            || !compute
+            || !crate::um::residency::sampling()
+        {
+            return;
+        }
+        let Some(&Root::Table(table)) = self.roots_ref(compute).first() else {
+            return;
+        };
+        if self.heaps[0] == 0 || self.heap_of(table).is_some_and(|heap| heap.samplers()) {
+            return;
+        }
+        let Some((instances, bytes)) = crate::records::place(table + INSTANCES) else {
+            return;
+        };
+        if instances == 0 {
+            return;
+        }
+        let heap = crate::descriptor::heap(self.heaps[0] as This);
+        let record = u64::from(self.user_value(compute, 1, RootType::Constants, 3)) * RECORD;
+        for pick in PICKS {
+            let at = record + pick;
+            if at + 4 > bytes || !crate::um::residency::fresh(instances + at) {
+                continue;
+            }
+            let mut word = [0u8; 4];
+            if !crate::host::read_into((instances + at) as *const u8, &mut word) {
+                continue;
+            }
+            let index = u32::from_le_bytes(word);
+            if index >= heap.count() {
+                continue;
+            }
+            let Some((start, len)) =
+                crate::records::place_checked(heap.start + u64::from(index) * 32)
+            else {
+                continue;
+            };
+            if start == 0 || len == 0 {
+                continue;
+            }
+            if len >= 64 << 20 {
+                once!(
+                    start = format_args!("{start:#x}"),
+                    len,
+                    "strands: a view the hair program picks covers 64 MiB or more and is not heated"
+                );
+                continue;
+            }
+            once!(
+                start = format_args!("{start:#x}"),
+                len,
+                "strands: the views the hair program picks from the heap are heated (VICTORY_STRANDS_HEAT)"
+            );
+            crate::um::heat(start, len);
+        }
+    }
+
     /// The user-data value of a root argument, as translated shaders read
     /// it: a table's byte offset in its heap, a constant's value.
     fn user_value(&self, compute: bool, slot: u8, root: RootType, dword: u32) -> u32 {
@@ -2048,6 +2129,9 @@ impl State {
         if crate::pipeline::is_skipped(self.pipeline as This) {
             return false;
         }
+        if crate::pipeline::family_skipped(self.pipeline as This) {
+            return false;
+        }
         let Some(p) = self.draw_pipeline() else {
             self.probe(if indexed { "indexed" } else { "draw" });
             return false;
@@ -2288,6 +2372,9 @@ impl State {
             #[cfg(feature = "diagnostics")]
             lap.mark(sub::BI_TABLES);
             WRITE_PAGES.set(false);
+            if stage.shader.strands {
+                self.strands_heat(compute);
+            }
             #[cfg(feature = "diagnostics")]
             {
                 self.rec_trace(&stage.shader.hash, &t.tables, compute, canon);
@@ -4667,6 +4754,10 @@ impl State {
             crate::pipeline::note_drop(self.pipeline as This);
             return;
         }
+        if crate::pipeline::family_skipped(self.pipeline as This) {
+            DROPPED.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         // The ray-tracing structure builder's stages run all or none.
         if crate::pipeline::is_builder(self.pipeline as This) && !crate::pipeline::builder_runs() {
             DROPPED.fetch_add(1, Ordering::Relaxed);
@@ -4784,6 +4875,7 @@ impl State {
                 &p.name,
             );
         }
+        self.census_work(Some(p));
         self.buffers_written();
         DISPATCHED.fetch_add(1, Ordering::Relaxed);
         self.after_dispatch(list, p);
@@ -5820,6 +5912,23 @@ impl State {
 }
 
 impl State {
+    /// `VICTORY_WAIT_CENSUS`: a work with the pipeline `p` was recorded; the
+    /// wait before it, if no work followed it yet, is counted between its
+    /// two works.
+    fn census_work(&mut self, p: Option<&HostPipeline>) {
+        if !crate::waits::census_on() {
+            return;
+        }
+        let family = p
+            .and_then(|p| p.stages.last())
+            .map(|stage| stage.shader.family);
+        if let Some((before, works, class)) = self.census_waited.take() {
+            crate::waits::census_pair(before, family, works, class);
+        }
+        self.census_before = family;
+        self.census_works += 1;
+    }
+
     /// Shaders that can write buffers were recorded: arguments may be others
     /// from here on.
     fn buffers_written(&mut self) {
@@ -5835,6 +5944,7 @@ impl State {
     fn drew(&mut self, list: &HostList, p: Option<&HostPipeline>) {
         #[cfg(feature = "diagnostics")]
         self.follow(list, false, "after");
+        self.census_work(p);
         let (stores, writes) = p.map_or((true, true), |p| {
             p.stages.iter().fold((false, false), |(stores, writes), stage| {
                 let t = stage.translated();
@@ -5890,6 +6000,13 @@ impl State {
         }
         let (class, recorded, ran) = self.unwaited.wait(asked, whole, mode);
         crate::waits::quiet_count(class, asked.stages(), ran, full, recorded);
+        if crate::waits::census_on() {
+            if let Some((before, works, class)) = self.census_waited.take() {
+                crate::waits::census_pair(before, None, works, class);
+            }
+            self.census_waited = Some((self.census_before, self.census_works, class));
+            self.census_works = 0;
+        }
         recorded
     }
 
@@ -5954,6 +6071,9 @@ impl State {
         #[cfg(feature = "diagnostics")]
         if crate::pipeline::is_skipped(self.pipeline as This) {
             crate::pipeline::note_drop(self.pipeline as This);
+            return false;
+        }
+        if crate::pipeline::family_skipped(self.pipeline as This) {
             return false;
         }
         if crate::pipeline::is_builder(self.pipeline as This) && !crate::pipeline::builder_runs() {
@@ -6050,8 +6170,16 @@ impl State {
         if ordered {
             self.window = None;
         }
+        let alone = ordered && in_place_alone() == 2;
+        if alone
+            || (ordered
+                && in_place_alone() == 1
+                && self.batch.as_ref().is_some_and(|b| b.wrote != 0))
+        {
+            self.batch = None;
+        }
         // One record without a count: clamped in a batch (`batches`).
-        let batch = if max == 1 && count.is_none() {
+        let batch = if !alone && max == 1 && count.is_none() {
             args.refresh(list, arguments, len);
             self.batched(list, &args, arguments, kind)
         } else {
@@ -6244,6 +6372,7 @@ impl State {
             );
         }
         if kind == DISPATCH {
+            self.census_work(Some(p));
             self.buffers_written();
             #[cfg(feature = "diagnostics")]
             self.follow(list, true, "after");
@@ -6270,6 +6399,28 @@ impl State {
 /// rehydration stage of the structure builder ran up to 64 times its threads
 /// and stored over the structures after its own (runs light-1 to light-9).
 const THREAD_DIMENSIONS: u32 = 0x20;
+
+/// `VICTORY_IN_PLACE_ALONE`: what an indirect execution with arguments read
+/// in place does about the batch of clamped records open in its list. Unset
+/// (0): it uses the batch, as before. `wrote` (1): a batch that a shader
+/// writing buffers was recorded after is let go first, so a new one is
+/// clamped here, after that shader (upstream pull request 121: arguments a
+/// compute pass wrote were read as clamped before it ran). `1` (2): no
+/// batch at all for them, each clamped alone; costly, to tell whether the
+/// batch is what makes something flicker.
+fn in_place_alone() -> u8 {
+    static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| {
+        match std::env::var("VICTORY_IN_PLACE_ALONE")
+            .as_deref()
+            .map(str::trim)
+        {
+            Ok("wrote") => 1,
+            Ok("1") => 2,
+            _ => 0,
+        }
+    })
+}
 
 /// The groups of `size` threads that hold `threads`.
 fn dispatch_groups(threads: [u32; 3], size: [u32; 3]) -> [u32; 3] {
