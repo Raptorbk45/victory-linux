@@ -509,8 +509,18 @@ fn scheduler() -> Option<&'static Scheduler> {
         .as_ref()?;
     STARTED.call_once(|| {
         let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
-        let workers = logical.min(WORKERS);
-        let priority = -1;
+        // `VICTORY_DSTORAGE_WORKERS=<n>` (at most [`WORKERS`]) and
+        // `VICTORY_DSTORAGE_PRIORITY=<-2 to 2>` say otherwise. (The NVIDIA
+        // fork's b5403dc: where the workers share the frame's processors, a
+        // quarter of them at priority 0 gave fewer long frames with the
+        // camera turning, and less unpacked a frame.)
+        let number =
+            |name: &str| std::env::var(name).ok().and_then(|v| v.trim().parse::<i32>().ok());
+        let workers = match number("VICTORY_DSTORAGE_WORKERS") {
+            Some(n) if n > 0 => (n as usize).min(WORKERS),
+            _ => logical.min(WORKERS),
+        };
+        let priority = number("VICTORY_DSTORAGE_PRIORITY").map_or(-1, |p| p.clamp(-2, 2));
         let started = (0..workers)
             .filter(|i| {
                 std::thread::Builder::new()

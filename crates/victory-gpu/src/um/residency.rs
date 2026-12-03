@@ -62,6 +62,9 @@ const CROWDED: u8 = 4;
 const TOUCHED: u8 = 8;
 const STRIKES: u8 = 0xf0;
 
+const PART_WC: u8 = 1;
+const PART_OTHER: u8 = 2;
+
 const UP: usize = 0;
 const DOWN_COLD: usize = 1;
 const DOWN_ROOM: usize = 2;
@@ -86,6 +89,9 @@ struct Paged {
     flags: Box<[AtomicU8]>,
     quiet: Box<[AtomicU8]>,
     views: Box<[AtomicU32]>,
+    /// By the addresses the title has the page at (`VICTORY_WC_PARTS`):
+    /// [`PART_WC`], [`PART_OTHER`].
+    parts: Box<[AtomicU8]>,
 }
 
 impl Paged {
@@ -103,6 +109,15 @@ impl Paged {
             .map(|v| v.load(Ordering::Acquire) as usize)
             .filter(|&v| v != 0)
             .map(|v| v << 16)
+    }
+
+    /// Whether every address the title has the page at lies in a part of a
+    /// reservation it asked for as write-combined (`VICTORY_WC_PARTS`): its
+    /// CPU writes the page and does not read it, as it does a page of a
+    /// pool that is write-combined whole.
+    fn part_combined(&self, index: usize) -> bool {
+        self.parts[index].load(Ordering::Relaxed) == PART_WC
+            && self.flags[index].load(Ordering::Relaxed) & CROWDED == 0
     }
 }
 
@@ -220,6 +235,7 @@ pub(super) fn opened(id: usize, window: usize, bytes: u64, card: bool, combined:
             .collect(),
         quiet: bytes_of(pages),
         views: (0..pages * VIEWS).map(|_| AtomicU32::new(0)).collect(),
+        parts: bytes_of(pages),
     });
     let mut pools = POOLS.write().unwrap_or_else(|e| e.into_inner());
     if pools.len() <= id {
@@ -280,6 +296,14 @@ pub(super) fn shown(id: usize, offset: u64, len: usize, at: usize) {
         if !placed {
             paged.flags[index].fetch_or(CROWDED, Ordering::AcqRel);
         }
+        if wc_parts() {
+            let part = if write_combined_at(page << 16) {
+                PART_WC
+            } else {
+                PART_OTHER
+            };
+            paged.parts[index].fetch_or(part, Ordering::AcqRel);
+        }
         if paged.flags[index].load(Ordering::Acquire) & ON_CARD != 0 {
             mark_vram(page << 16, K64, true);
         }
@@ -301,6 +325,9 @@ pub(super) fn hidden(id: usize, offset: u64, len: usize, at: usize) {
         };
         for slot in &paged.views[index * VIEWS..(index + 1) * VIEWS] {
             let _ = slot.compare_exchange(page as u32, 0, Ordering::AcqRel, Ordering::Acquire);
+        }
+        if paged.views_of(index).next().is_none() {
+            paged.parts[index].store(0, Ordering::Release);
         }
     }
     mark_vram(at, len, false);
@@ -410,7 +437,7 @@ pub(super) fn touched(at: usize) {
     let Some(paged) = pool(id).filter(|p| index < p.pages()) else {
         return;
     };
-    if paged.combined.load(Ordering::Relaxed) {
+    if paged.combined.load(Ordering::Relaxed) || paged.part_combined(index) {
         return;
     }
     let flags = paged.flags[index].load(Ordering::Acquire);
@@ -461,6 +488,7 @@ pub(crate) fn watched(at: usize) -> bool {
         pool(id).is_some_and(|paged| {
             index < paged.pages()
                 && !paged.combined.load(Ordering::Relaxed)
+                && !paged.part_combined(index)
                 && paged.flags[index].load(Ordering::Relaxed) & (ON_CARD | RETIRED) != 0
         })
     })
@@ -595,9 +623,10 @@ fn tick(ticks: u64) {
     let want_seen = ticks.is_multiple_of(WAVE) && !pressed && moves() && seen_moves();
     let mut retires = RETIRES;
     for (id, paged) in &pools {
-        let combined = paged.combined.load(Ordering::Relaxed);
+        let whole = paged.combined.load(Ordering::Relaxed);
         let settled = BUSY_TICKS.load(Ordering::Relaxed).saturating_sub(paged.opened) >= NEVER;
         for index in 0..paged.pages() {
+            let combined = whole || paged.part_combined(index);
             let flags = paged.flags[index].load(Ordering::Relaxed);
             let age = paged.age[index].load(Ordering::Relaxed);
             if flags & ON_CARD != 0 {
@@ -766,6 +795,9 @@ fn tick(ticks: u64) {
             count(what, n as u64);
             if card && !paged.combined.load(Ordering::Relaxed) {
                 for index in first..first + n {
+                    if paged.part_combined(index) {
+                        continue;
+                    }
                     paged.flags[index].fetch_and(!RETIRED, Ordering::AcqRel);
                     if touched_by_processor(paged, index) && place(paged, index, 1, false, true) {
                         count(DOWN_TOUCHED, 1);
@@ -836,6 +868,7 @@ pub(super) fn line() -> Option<String> {
     let pools = POOLS.read().unwrap_or_else(|e| e.into_inner());
     let mut text = String::new();
     let (mut pages, mut card) = (0usize, 0usize);
+    let mut wc = [0usize; 2];
     for (id, paged) in pools.iter().enumerate() {
         let Some(paged) = paged else {
             continue;
@@ -857,6 +890,16 @@ pub(super) fn line() -> Option<String> {
             .count();
         pages += paged.pages();
         card += on;
+        if wc_parts() {
+            for index in 0..paged.pages() {
+                if paged.part_combined(index) {
+                    wc[0] += 1;
+                    if paged.flags[index].load(Ordering::Relaxed) & ON_CARD != 0 {
+                        wc[1] += 1;
+                    }
+                }
+            }
+        }
         if paged.pages() >= 64 {
             use std::fmt::Write;
             let _ = write!(
@@ -874,8 +917,17 @@ pub(super) fn line() -> Option<String> {
             );
         }
     }
+    let parts = if wc_parts() {
+        format!(
+            "; in write-combined parts of the title's reservations (VICTORY_WC_PARTS) {} MB, {} MB of them on the card",
+            wc[0] * K64 >> 20,
+            wc[1] * K64 >> 20
+        )
+    } else {
+        String::new()
+    };
     Some(format!(
-        "page residency: {} MB of {} MB of paged title memory on the card, card room for the title {} MB, {} MB of the card free; since the start {} pages moved up ({} of them seen by the card, never touched by the CPU), {} down cold, {} down for room, {} down when the processor touched them, {} taken from the processor to watch, {} touched while watched or up, {} not moved by the driver, {:.1} s moving; {} pages wait for room; pools (MB on the card/read by the card lately/touched by the processor/all):{text}",
+        "page residency: {} MB of {} MB of paged title memory on the card, card room for the title {} MB, {} MB of the card free; since the start {} pages moved up ({} of them seen by the card, never touched by the CPU), {} down cold, {} down for room, {} down when the processor touched them, {} taken from the processor to watch, {} touched while watched or up, {} not moved by the driver, {:.1} s moving; {} pages wait for room; pools (MB on the card/read by the card lately/touched by the processor/all):{text}{parts}",
         card * K64 >> 20,
         pages * K64 >> 20,
         get().and_then(|um| um.vram).map_or(0, |v| v.1 >> 20),
