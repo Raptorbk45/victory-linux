@@ -768,6 +768,13 @@ pub(crate) fn place(handle: u64) -> Option<(u64, u64)> {
     range(&crate::descriptor::view(handle)?)
 }
 
+/// [`place`] for a handle that comes from the title's data: the slot is
+/// read safely.
+#[cfg(windows)]
+pub(crate) fn place_checked(handle: u64) -> Option<(u64, u64)> {
+    range(&crate::descriptor::checked_view(handle)?)
+}
+
 pub(crate) fn reached(handle: u64) -> bool {
     place(handle).is_none_or(|(start, len)| start == 0 || len == 0 || covered(start, len))
 }

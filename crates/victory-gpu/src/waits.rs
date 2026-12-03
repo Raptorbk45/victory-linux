@@ -174,6 +174,11 @@ pub(crate) enum Quiet {
     /// shortcut: a draw that only read through an unordered access view is
     /// then not waited for before a later shader writes there.
     Stores,
+    /// `none`: every wait of the title is left out, whatever it waits for.
+    /// A measurement, not a way to play: shaders read what is not written
+    /// yet. It says what a frame costs without the title's waits (ours, of
+    /// the clamp passes and the copies in place, stay).
+    Never,
 }
 
 fn quiet_mode(asked: Option<&str>) -> Quiet {
@@ -182,6 +187,7 @@ fn quiet_mode(asked: Option<&str>) -> Quiet {
         Some("idle") => Quiet::Idle,
         Some("read") => Quiet::Readers,
         Some("1") => Quiet::Stores,
+        Some("none") => Quiet::Never,
         _ => Quiet::Off,
     }
 }
@@ -267,7 +273,9 @@ impl Unwaited {
         } else {
             Class::BeforeReaders
         };
-        let recorded = if mode < Quiet::Idle {
+        let recorded = if mode == Quiet::Never {
+            0
+        } else if mode < Quiet::Idle {
             if whole { SHADERS } else { stages }
         } else {
             // Whether this mode takes "nothing stored" for "nothing to
@@ -344,6 +352,223 @@ pub(crate) fn quiet_line(frames: f64) {
         one_stage_idle = crate::two(c[7]),
         "quiet waits"
     );
+}
+
+/// `VICTORY_WAIT_CENSUS=1` (with `VICTORY_QUIET_WAITS=count` or more): the
+/// title's waits are counted by the programs recorded before and after
+/// them ([`census_pair`], [`census_line`]). Nothing is recorded differently.
+#[cfg(windows)]
+pub(crate) fn census_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_WAIT_CENSUS").is_some_and(|v| v == "1"))
+}
+
+#[cfg(windows)]
+static FAMILIES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// The number of the title's name for the program in `container`, the same
+/// for every variant of it: `..CS_Foo_0011aabb_Wrapped..` is `CS_Foo`.
+#[cfg(windows)]
+pub(crate) fn family(container: &[u8]) -> u32 {
+    const TAIL: &[u8] = b"_Wrapped";
+    let named = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
+    let name = container
+        .windows(TAIL.len())
+        .position(|w| w == TAIL)
+        .map(|end| {
+            let start = container[..end]
+                .iter()
+                .rposition(|b| !named(b))
+                .map_or(0, |i| i + 1);
+            let mut name = &container[start.max(end.saturating_sub(160))..end];
+            // From the stage letters on (`CS_`, `PS_`, `MS_VS_`), without
+            // what a file's name put before them.
+            if let Some(at) = name
+                .windows(3)
+                .position(|w| w[0].is_ascii_uppercase() && w[1] == b'S' && w[2] == b'_')
+            {
+                name = &name[at..];
+            }
+            // Without the hash: `_` and eight hex digits.
+            if name.len() > 9
+                && name[name.len() - 9] == b'_'
+                && name[name.len() - 8..].iter().all(u8::is_ascii_hexdigit)
+            {
+                name = &name[..name.len() - 9];
+            }
+            String::from_utf8_lossy(name).into_owned()
+        })
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "?".to_owned());
+    let mut names = FAMILIES.lock().unwrap_or_else(|e| e.into_inner());
+    match names.iter().position(|n| *n == name) {
+        Some(i) => i as u32,
+        None => {
+            names.push(name);
+            names.len() as u32 - 1
+        }
+    }
+}
+
+#[cfg(windows)]
+#[derive(Default)]
+struct Census {
+    /// By the family before, the family after (`u32::MAX`: none) and the
+    /// class: the waits, and the works recorded since the wait before each.
+    pairs: std::collections::HashMap<(u32, u32, u8), (u64, u64)>,
+    frames: f64,
+    lines: u32,
+}
+
+#[cfg(windows)]
+static CENSUS: std::sync::Mutex<Option<Census>> = std::sync::Mutex::new(None);
+
+/// A wait of the title's between the works of two families (`None`: no
+/// work, or one without a pipeline), `works` recorded since the wait
+/// before it.
+#[cfg(windows)]
+pub(crate) fn census_pair(before: Option<u32>, after: Option<u32>, works: u32, class: Class) {
+    let key = (
+        before.unwrap_or(u32::MAX),
+        after.unwrap_or(u32::MAX),
+        class as u8,
+    );
+    let mut census = CENSUS.lock().unwrap_or_else(|e| e.into_inner());
+    let pair = census.get_or_insert_default().pairs.entry(key).or_default();
+    pair.0 += 1;
+    pair.1 += u64::from(works);
+}
+
+/// With every tenth line of a second (`stats: second`): what
+/// [`census_pair`] counted, per frame, the most frequent first.
+#[cfg(windows)]
+pub(crate) fn census_line(frames: f64) {
+    if !census_on() {
+        return;
+    }
+    let mut guard = CENSUS.lock().unwrap_or_else(|e| e.into_inner());
+    let census = guard.get_or_insert_default();
+    census.frames += frames;
+    census.lines += 1;
+    if census.lines < 10 {
+        return;
+    }
+    let Census { pairs, frames, .. } = std::mem::take(census);
+    drop(guard);
+    if frames <= 0.0 || pairs.is_empty() {
+        return;
+    }
+    let names = FAMILIES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let name = |family: u32| names.get(family as usize).map_or("-", String::as_str);
+    let mut all: Vec<_> = pairs.into_iter().collect();
+    all.sort_by_key(|&(key, (waits, _))| (std::cmp::Reverse(waits), key));
+    let total: u64 = all.iter().map(|&(_, (waits, _))| waits).sum();
+    let top: Vec<String> = all
+        .iter()
+        .take(48)
+        .map(|&((before, after, class), (waits, works))| {
+            format!(
+                "{:.1}x {}>{} c{} w{:.1}",
+                waits as f64 / frames,
+                name(before),
+                name(after),
+                class,
+                works as f64 / waits as f64
+            )
+        })
+        .collect();
+    tracing::info!(
+        target: "stats",
+        "wait census per frame over {:.0} frames: {:.1} waits of {} kinds (count x before>after cCLASS wWORKS; class 0 needed, 1 idle, 2 before readers, 3 before writers, 4 others; works: recorded since the wait before): {}",
+        frames,
+        total as f64 / frames,
+        all.len(),
+        top.join(", ")
+    );
+}
+
+/// How many families [`SKIP`] can mark.
+#[cfg(windows)]
+const SKIPS: usize = 1 << 14;
+
+/// By family number: its draws and dispatches are left out now
+/// ([`skip_reload`]).
+#[cfg(windows)]
+static SKIP: [std::sync::atomic::AtomicBool; SKIPS] =
+    [const { std::sync::atomic::AtomicBool::new(false) }; SKIPS];
+
+/// Whether [`SKIP`] marks any family now.
+#[cfg(windows)]
+static SKIPPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `VICTORY_SKIP_FAMILIES_FILE=<file>`: a measurement, not a way to play.
+/// The file holds beginnings of the title's names of programs
+/// (`CS_RaytracingResolve`, `MS_VS_CascadeShadows`), between commas or
+/// lines. It is read again every second ([`skip_reload`]); the draws and
+/// dispatches of every pipeline with a shader named so are left out while
+/// it says so, and the picture misses what they make. No file, or an empty
+/// one: nothing is left out.
+#[cfg(windows)]
+fn skip_file() -> Option<&'static std::path::Path> {
+    static FILE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    FILE.get_or_init(|| {
+        std::env::var_os("VICTORY_SKIP_FAMILIES_FILE")
+            .filter(|v| !v.is_empty())
+            .map(Into::into)
+    })
+    .as_deref()
+}
+
+/// With the line of each second: reads the file again and marks the
+/// families it names; says so when what it asks for changes.
+#[cfg(windows)]
+pub(crate) fn skip_reload() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let Some(path) = skip_file() else {
+        return;
+    };
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let asked: Vec<&str> = text
+        .split([',', '\n', '\r'])
+        .map(str::trim)
+        .filter(|prefix| !prefix.is_empty())
+        .collect();
+    let mut marked = 0usize;
+    {
+        let names = FAMILIES.lock().unwrap_or_else(|e| e.into_inner());
+        for (family, name) in names.iter().enumerate().take(SKIPS) {
+            let skip = asked.iter().any(|prefix| name.starts_with(prefix));
+            marked += usize::from(skip);
+            SKIP[family].store(skip, Relaxed);
+        }
+    }
+    SKIPPING.store(marked != 0, Relaxed);
+    static LAST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    let now = asked.join(",");
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.as_deref() != Some(now.as_str()) {
+        tracing::info!(
+            target: "stats",
+            families = marked,
+            asked = now.as_str(),
+            "skip families"
+        );
+        *last = Some(now);
+    }
+}
+
+/// Whether any family is left out now ([`skip_reload`]).
+#[cfg(windows)]
+pub(crate) fn skipping() -> bool {
+    SKIPPING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether the draws and dispatches of the family numbered `family` are
+/// left out now ([`skip_reload`]).
+#[cfg(windows)]
+pub(crate) fn family_skipped(family: u32) -> bool {
+    SKIP.get(family as usize)
+        .is_some_and(|skip| skip.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 #[cfg(windows)]
