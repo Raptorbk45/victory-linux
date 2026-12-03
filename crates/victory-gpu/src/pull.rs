@@ -68,8 +68,32 @@ const BATCH: usize = 4 * PIECE;
 const EXTRA_LIMIT: u64 = 128 << 20;
 static EXTRA: AtomicU64 = AtomicU64::new(0);
 
-/// Keep the same time allowance for every 4 MiB of a copy.
+/// Keep the same time allowance for every 4 MiB of a copy, unless
+/// `VICTORY_CARD_PULL_WAIT_MS` says otherwise ([`longest_ms`]).
 const LONGEST_MS: u32 = 2000;
+
+/// `VICTORY_CARD_PULL_WAIT_MS` as milliseconds, 10 to 10000; [`LONGEST_MS`]
+/// when unset or not a number.
+fn parse_wait_ms(value: Option<&str>) -> u32 {
+    value
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .map_or(LONGEST_MS, |ms| ms.clamp(10, 10_000))
+}
+
+/// How long a copy is waited for per 4 MiB ([`parse_wait_ms`]). Read once.
+fn longest_ms() -> u32 {
+    static MS: OnceLock<u32> = OnceLock::new();
+    *MS.get_or_init(|| {
+        let ms = parse_wait_ms(std::env::var("VICTORY_CARD_PULL_WAIT_MS").ok().as_deref());
+        if ms != LONGEST_MS {
+            tracing::info!(
+                ms,
+                "title memory on the card: a copy of the card's own is waited for this long at most (VICTORY_CARD_PULL_WAIT_MS)"
+            );
+        }
+        ms
+    })
+}
 
 fn batch_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -428,7 +452,7 @@ impl Reader {
                         .fence
                         .SetEventOnCompletion(value, self.event)
                         .map_err(|_| true)?;
-                    let timeout = LONGEST_MS * n.div_ceil(PIECE) as u32;
+                    let timeout = longest_ms() * n.div_ceil(PIECE) as u32;
                     if WaitForSingleObject(self.event, timeout) != WAIT_OBJECT_0 {
                         return Err(true);
                     }
@@ -498,6 +522,7 @@ pub(crate) fn read(src: usize, dst: *mut u8, len: usize) -> bool {
             OFF.store(true, Ordering::Relaxed);
             std::mem::forget(cell.take());
             tracing::warn!(
+                ms = longest_ms(),
                 "a copy of title memory on the card did not end in time: the processor reads it from now on"
             );
         }
@@ -655,6 +680,16 @@ mod tests {
         assert_eq!(parse_busy_kib(Some(" 4096 ")), 4096);
         assert_eq!(parse_busy_kib(Some("0")), 0);
         assert_eq!(parse_busy_kib(Some("x")), 1024);
+    }
+
+    #[test]
+    fn wait_ms_is_parsed() {
+        assert_eq!(parse_wait_ms(None), 2000);
+        assert_eq!(parse_wait_ms(Some("150")), 150);
+        assert_eq!(parse_wait_ms(Some(" 50 ")), 50);
+        assert_eq!(parse_wait_ms(Some("1")), 10);
+        assert_eq!(parse_wait_ms(Some("999999")), 10_000);
+        assert_eq!(parse_wait_ms(Some("x")), 2000);
     }
 
     /// Title memory on the card read back by the card's copies holds what was

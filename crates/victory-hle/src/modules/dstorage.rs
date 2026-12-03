@@ -521,7 +521,14 @@ fn scheduler() -> Option<&'static Scheduler> {
             .filter(|&n| n > 0)
             .unwrap_or(MOST);
         let workers = logical.min(wanted).max(1);
-        let priority = -1;
+        // `VICTORY_DSTORAGE_PRIORITY=<-2 to 2>`: their priority, -1 unless set. (The NVIDIA
+        // fork's b5403dc: where the workers share the frame's processors, a
+        // quarter of them at priority 0 gave fewer long frames with the
+        // camera turning, and less unpacked a frame.)
+        let priority = std::env::var("VICTORY_DSTORAGE_PRIORITY")
+            .ok()
+            .and_then(|v| v.trim().parse::<i32>().ok())
+            .map_or(-1, |p| p.clamp(-2, 2));
         let started = (0..workers)
             .filter(|i| {
                 std::thread::Builder::new()

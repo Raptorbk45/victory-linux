@@ -549,6 +549,79 @@ fn split() -> bool {
     })
 }
 
+/// `VICTORY_WC_PARTS=1`: a page of a pool is taken as write-combined, as a
+/// page of a pool the title maps so whole is, when every address the title
+/// has it at lies in a part of a reservation the title asked for as
+/// write-combined ([`write_combined`]): the processor's touches of it do not
+/// keep it off the card or bring it down ([`residency`]). The title splits
+/// its 185 MiB reservation into parts of their own protections, some of them
+/// write-combined (its constant ring among them, written every frame and read
+/// by the card at every draw); the pool of pages behind it is not
+/// write-combined whole. Off by default.
+fn wc_parts() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_WC_PARTS").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!(
+                "unified memory: VICTORY_WC_PARTS=1, pages the title has only in write-combined parts of its reservations go to the card as the card reads them, whatever its CPU writes there"
+            );
+        }
+        on
+    })
+}
+
+/// Parts of the title's reservations by what it asked them to be: start to
+/// (end, write-combined).
+static PARTS: Mutex<BTreeMap<usize, (usize, bool)>> = Mutex::new(BTreeMap::new());
+
+/// The title asked `len` bytes at `at`, a part of a reservation it split or
+/// a new reservation, to be write-combined (`on`) or not. What was said of
+/// those addresses before goes.
+pub fn write_combined(at: usize, len: usize, on: bool) {
+    if len == 0 {
+        return;
+    }
+    let end = at.saturating_add(len);
+    let mut parts = PARTS.lock().unwrap_or_else(|e| e.into_inner());
+    let over: Vec<usize> = parts
+        .range(..end)
+        .filter(|&(_, &(stop, _))| stop > at)
+        .map(|(&start, _)| start)
+        .collect();
+    for start in over {
+        let Some((stop, was)) = parts.remove(&start) else {
+            continue;
+        };
+        if start < at {
+            parts.insert(start, (at, was));
+        }
+        if stop > end {
+            parts.insert(end, (stop, was));
+        }
+    }
+    parts.insert(at, (end, on));
+    drop(parts);
+    if on && wc_parts() {
+        tracing::info!(
+            at = format_args!("{at:#x}"),
+            mb = len >> 20,
+            "unified memory: a write-combined part of a reservation of the title's"
+        );
+    }
+}
+
+/// Whether the title asked the part of a reservation that holds `at` to be
+/// write-combined ([`write_combined`]).
+fn write_combined_at(at: usize) -> bool {
+    PARTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .range(..=at)
+        .next_back()
+        .is_some_and(|(_, &(end, on))| on && at < end)
+}
+
 fn load() -> Option<Um> {
     crate::port_heap::said();
     let library = unsafe { LoadLibraryA(c"vulkan-1.dll".as_ptr().cast()) };
@@ -1980,5 +2053,30 @@ mod tests {
         println!(
             "the card's memory, four threads at once: rep movsb {plain:.0} MB/s, streaming loads {streaming:.0} MB/s"
         );
+    }
+
+    /// The title's parts of a reservation, as it asks them to be: a later
+    /// asking over a part's addresses replaces what was said of them.
+    #[test]
+    fn write_combined_parts_are_told_by_address() {
+        const BASE: usize = 0x7f00_0000_0000;
+        const MIB: usize = 1 << 20;
+        write_combined(BASE, 10 * MIB, false);
+        write_combined(BASE + 10 * MIB, 75 * MIB, true);
+        write_combined(BASE + 85 * MIB, 100 * MIB, false);
+        assert!(!write_combined_at(BASE));
+        assert!(!write_combined_at(BASE + 10 * MIB - 1));
+        assert!(write_combined_at(BASE + 10 * MIB));
+        assert!(write_combined_at(BASE + 85 * MIB - 1));
+        assert!(!write_combined_at(BASE + 85 * MIB));
+        assert!(!write_combined_at(BASE + 185 * MIB));
+        // A part asked again in the middle of one: both sides keep theirs.
+        write_combined(BASE + 20 * MIB, MIB, false);
+        assert!(write_combined_at(BASE + 20 * MIB - 1));
+        assert!(!write_combined_at(BASE + 20 * MIB));
+        assert!(write_combined_at(BASE + 21 * MIB));
+        // A new reservation over all of it: nothing of the old parts stays.
+        write_combined(BASE, 185 * MIB, false);
+        assert!(!write_combined_at(BASE + 50 * MIB));
     }
 }

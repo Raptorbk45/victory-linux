@@ -104,7 +104,14 @@ pub(crate) extern "system" fn XMemVirtualAlloc(
     let placeholder = kind & PAGES_64K == PAGES_64K && kind & MEM_COMMIT == 0;
     if placeholder {
         if kind & MEM_REPLACE_PLACEHOLDER != 0 {
-            // Part of a placeholder the title split: it stays one.
+            // Part of a placeholder the title split: it stays one. What the
+            // title asks the part to be is kept: its write-combined parts
+            // are memory its CPU writes and does not read
+            // (`VICTORY_WC_PARTS`, `victory_gpu::um::write_combined`).
+            if !base.is_null() {
+                victory_gpu::um::write_combined(base as usize, size, asked & 0x400 != 0);
+                note_protection(asked, kind, flags, base as usize, size);
+            }
             return base;
         }
         protect = PAGE_NOACCESS;
@@ -191,6 +198,7 @@ pub(crate) extern "system" fn XMemVirtualAlloc(
     }
     if !at.is_null() && spanned {
         victory_gpu::um::span(at as usize, size);
+        victory_gpu::um::write_combined(at as usize, size, false);
         if reserved {
             victory_gpu::um::lazy::reserved(at as usize, size);
         }
