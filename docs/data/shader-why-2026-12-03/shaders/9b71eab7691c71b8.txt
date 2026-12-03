@@ -1,0 +1,1706 @@
+# 9b71eab7691c71b8 mesh MS_VS_CascadeShadows_drawTexture_65459485 (shadows)
+# pipeline 71547 (71547_f7ad97e42e96a61cd0ca5814c0469c76.log), bloque 'Mesh Shader as NGG'
+
+## Resumen
+
+Consola (desensamblado GFX10, decodificado entero): 422 instrucciones; censo (alcanzables): 382
+  VALU                                             193
+  SALU                                             100
+  esperas/relleno                                   40
+  máscara EXEC                                      28
+  saltos                                            22
+  memoria vectorial / LDS / export                  20
+  carga escalar de constantes (s_buffer_load)       10
+  carga de descriptor (s_load)                       9
+  (dwords leídos por s_buffer_load: 37)
+
+DXIL del traductor (censo por categoría, VICTORY_SHADER_OPT=63; entre paréntesis sin limpieza, OPT=0):
+  total              869 (1328)
+  arith              436 (696)
+  math_call           55 (72)
+  bitcast             88 (209)
+  cast                40 (41)
+  select              60 (77)
+  guard_select         2 (2)
+  phi                 40 (40)
+  extract             69 (79)
+  buffer_load         31 (33)
+  cbuffer_load         7 (8)
+  texture_read         0 (0)
+  buffer_store         0 (0)
+  handle              10 (20)
+  clamp                8 (19)
+  wave_op              7 (9)
+  io_other            16 (16)
+  blocks              47 (47)
+
+Final (ACO, 1217 instrucciones en el listado):
+  A vista: búsqueda (registro/tabla/bloque/descriptor)       465  38.2%  VALU=25 SALU=440
+  B vista: chequeo de límites por acceso                      64   5.3%  VALU=34 SALU=30
+  C constantes: cargas escalares de datos                     32   2.6%  SALU=32
+  D memoria vectorial / LDS / export                          23   1.9%  MEM=23
+  E dirección/offset propio                                   42   3.5%  VALU=25 SALU=17
+  F valor (trabajo del shader)                               139  11.4%  VALU=138 SALU=1
+  G control (saltos, EXEC, condiciones)                      121   9.9%  VALU=12 SALU=109
+  H copias (RA/phi, SCC)                                      91   7.5%  VALU=15 SALU=76
+  I derrame SGPR (v_writelane/v_readlane)                      0   0.0%  
+  J s_delay_alu (RDNA3)                                      182  15.0%  SALU=182
+  K esperas (waitcnt/clause/nop)                              58   4.8%  SALU=58
+
+Patrones:
+  A: comparaciones con RECORD_TAG 'vVIE': 3
+  A: multiplicaciones del hash de record_slot (texturas/tipadas): 6
+  A: s_buffer_load_dwordx4 de la maquinaria (registro/tabla/lugares): 16
+  A: s_load_dwordx4 de descriptor del heap: 12
+  C/A: s_buffer_load_dword (un dword): 36
+  F: v_mul_legacy_f32 (una instrucción): 7
+  F: v_readfirstlane_b32: 5
+  H: SCC rehecho desde SGPR (s_cmp_lg x,0): 10
+  H: copia de SCC a SGPR: 54
+  s_mul_i32 por SCC (select de bit como multiplicación): 4
+  cargas x4 de la maquinaria de vistas: 16; repetidas con el mismo offset SSA: 0
+
+## 1. Consola (GFX10), con grupo
+
+esperas/relleno        | 000000: D580A3A8 03FE6D81 AE02E4CC                   v_nop
+esperas/relleno        | 00000c: D5804FD1 03FF7D22 68944827                   v_nop
+esperas/relleno        | 000018: BFA00003                                     s_inst_prefetch 0x0003
+SALU                   | 00001c: BA80F814 00000000                            s_setreg_imm32_b32 hwreg(HW_REG_SHADER_FLAT_SCRATCH_LO), lit(0x00000000)
+SALU                   | 000024: BA80F815 00000400                            s_setreg_imm32_b32 hwreg(HW_REG_SHADER_FLAT_SCRATCH_HI), lit(0x00000400)
+SALU                   | 00002c: BE8C0311                                     s_mov_b32 s12, s17
+máscara EXEC           | 000030: BEFE04C1                                     s_mov_b64 exec, -1
+VALU                   | 000034: 7E000505                                     v_readfirstlane_b32 s0, v5
+SALU                   | 000038: BE8D0380                                     s_mov_b32 s13, 0
+VALU                   | 00003c: D7650000 000100C1                            v_mbcnt_lo_u32_b32 v0, -1, 0
+SALU                   | 000044: 9381FF03 00040018                            s_bfe_u32 s1, s3, lit(0x00040018)
+SALU                   | 00004c: BE880312                                     s_mov_b32 s8, s18
+SALU                   | 000050: 90068700                                     s_lshr_b32 s6, s0, 7
+carga de descriptor (s | 000054: F4080606 FA000040                            s_load_dwordx4 s[24:27], s[12:13], 0x000040
+VALU                   | 00005c: D7660000 000200C1                            v_mbcnt_hi_u32_b32 v0, -1, v0
+SALU                   | 000064: 8809FF13 00010000                            s_or_b32 s9, s19, lit(0x00010000)
+SALU                   | 00006c: 90079D14                                     s_lshr_b32 s7, s20, 29
+SALU                   | 000070: BE8A03C1                                     s_mov_b32 s10, -1
+SALU                   | 000074: BF068007                                     s_cmp_eq_u32 s7, 0
+VALU                   | 000078: D7460000 04010C01                            v_lshl_add_u32 v0, s1, 6, v0
+máscara EXEC           | 000080: 8584807E                                     s_cselect_b64 s[4:5], exec, 0
+SALU                   | 000084: BE8B03FF 11014FAC                            s_mov_b32 s11, lit(0x11014fac)
+máscara EXEC           | 00008c: 87EA047E                                     s_and_b64 vcc, exec, s[4:5]
+esperas/relleno        | 000090: BF8CC07F                                     s_waitcnt lgkmcnt(0)
+carga escalar de const | 000094: F420000C FA000000                            s_buffer_load_dword s0, s[24:27], null
+saltos                 | 00009c: BF87003A                                     s_cbranch_vccnz label_0188
+carga escalar de const | 0000a0: F420004C FA00000C                            s_buffer_load_dword s1, s[24:27], 0x00000c
+SALU                   | 0000a8: 8F060706                                     s_lshl_b32 s6, s6, s7
+esperas/relleno        | 0000ac: BF8CC07F                                     s_waitcnt lgkmcnt(0)
+SALU                   | 0000b0: 870EFF01 0000007F                            s_and_b32 s14, s1, lit(0x0000007f)
+SALU                   | 0000b8: 9382FF01 00070007                            s_bfe_u32 s2, s1, lit(0x00070007)
+SALU                   | 0000c0: 8103810E                                     s_add_i32 s3, s14, 1
+SALU                   | 0000c4: BE8E070E                                     s_not_b32 s14, s14
+VALU                   | 0000c8: 7E022203                                     v_cvt_f32_ubyte0 v1, s3
+SALU                   | 0000cc: 81018102                                     s_add_i32 s1, s2, 1
+SALU                   | 0000d0: BE820702                                     s_not_b32 s2, s2
+VALU                   | 0000d4: 7E025701                                     v_rcp_iflag_f32 v1, v1
+VALU                   | 0000d8: 0E0202FF 4F7FFFFE                            v_mul_legacy_f32 v1, lit(0x4f7ffffe), v1
+VALU                   | 0000e0: 7E020F01                                     v_cvt_u32_f32 v1, v1
+VALU                   | 0000e4: 7E1E0501                                     v_readfirstlane_b32 s15, v1
+SALU                   | 0000e8: 930E0F0E                                     s_mul_i32 s14, s14, s15
+SALU                   | 0000ec: 9A8E0E0F                                     s_mul_hi_u32 s14, s15, s14
+SALU                   | 0000f0: 810F0E0F                                     s_add_i32 s15, s15, s14
+VALU                   | 0000f4: D56A0001 00001F00                            v_mul_hi_u32 v1, v0, s15
+VALU                   | 0000fc: D5690002 00000701                            v_mul_lo_u32 v2, v1, s3
+VALU                   | 000104: 4A060281                                     v_add_nc_u32 v3, 1, v1
+VALU                   | 000108: 4C040500                                     v_sub_nc_u32 v2, v0, v2
+VALU                   | 00010c: 7D860403                                     v_cmp_le_u32 vcc, s3, v2
+VALU                   | 000110: 02020701                                     v_cndmask_b32 v1, v1, v3, vcc
+VALU                   | 000114: 4E060403                                     v_subrev_nc_u32 v3, s3, v2
+VALU                   | 000118: 02040702                                     v_cndmask_b32 v2, v2, v3, vcc
+VALU                   | 00011c: 7D860403                                     v_cmp_le_u32 vcc, s3, v2
+VALU                   | 000120: 4A040281                                     v_add_nc_u32 v2, 1, v1
+VALU                   | 000124: 02020501                                     v_cndmask_b32 v1, v1, v2, vcc
+VALU                   | 000128: 7E042201                                     v_cvt_f32_ubyte0 v2, s1
+VALU                   | 00012c: 7E045702                                     v_rcp_iflag_f32 v2, v2
+VALU                   | 000130: 0E0404FF 4F7FFFFE                            v_mul_legacy_f32 v2, lit(0x4f7ffffe), v2
+VALU                   | 000138: 7E040F02                                     v_cvt_u32_f32 v2, v2
+VALU                   | 00013c: 7E060502                                     v_readfirstlane_b32 s3, v2
+SALU                   | 000140: 93020302                                     s_mul_i32 s2, s2, s3
+SALU                   | 000144: 9A820203                                     s_mul_hi_u32 s2, s3, s2
+SALU                   | 000148: 81030203                                     s_add_i32 s3, s3, s2
+VALU                   | 00014c: D56A0002 00000700                            v_mul_hi_u32 v2, v0, s3
+VALU                   | 000154: D5690003 00000302                            v_mul_lo_u32 v3, v2, s1
+VALU                   | 00015c: 4A080481                                     v_add_nc_u32 v4, 1, v2
+VALU                   | 000160: 4C060700                                     v_sub_nc_u32 v3, v0, v3
+VALU                   | 000164: 7D860601                                     v_cmp_le_u32 vcc, s1, v3
+VALU                   | 000168: 02040902                                     v_cndmask_b32 v2, v2, v4, vcc
+VALU                   | 00016c: 4E080601                                     v_subrev_nc_u32 v4, s1, v3
+VALU                   | 000170: 02060903                                     v_cndmask_b32 v3, v3, v4, vcc
+VALU                   | 000174: 7D860601                                     v_cmp_le_u32 vcc, s1, v3
+VALU                   | 000178: 4A060481                                     v_add_nc_u32 v3, 1, v2
+VALU                   | 00017c: 02040702                                     v_cndmask_b32 v2, v2, v3, vcc
+VALU                   | 000180: 4A060206                                     v_add_nc_u32 v3, s6, v1
+saltos                 | 000184: BF820004                                     s_branch label_0198
+VALU                   | 000188: 7E040280                                     v_mov_b32 v2, 0
+VALU                   | 00018c: 7E060206                                     v_mov_b32 v3, s6
+VALU                   | 000190: 7E020302                                     v_mov_b32 v1, v2
+esperas/relleno        | 000194: BF800000                                     s_nop 0x0000
+VALU                   | 000198: 7E0802C1                                     v_mov_b32 v4, -1
+SALU                   | 00019c: 8701FF14 10000000                            s_and_b32 s1, s20, lit(0x10000000)
+esperas/relleno        | 0001a4: BF8CC07F                                     s_waitcnt lgkmcnt(0)
+SALU                   | 0001a8: 870FFF00 0001FFFF                            s_and_b32 s15, s0, lit(0x0001ffff)
+SALU                   | 0001b0: BF068001                                     s_cmp_eq_u32 s1, 0
+SALU                   | 0001b4: BE8E0380                                     s_mov_b32 s14, 0
+SALU                   | 0001b8: BE970380                                     s_mov_b32 s23, 0
+SALU                   | 0001bc: BE910380                                     s_mov_b32 s17, 0
+saltos                 | 0001c0: BF850032                                     s_cbranch_scc1 label_028C
+SALU                   | 0001c4: 8700FF14 08000000                            s_and_b32 s0, s20, lit(0x08000000)
+SALU                   | 0001cc: BF068000                                     s_cmp_eq_u32 s0, 0
+saltos                 | 0001d0: BF84000A                                     s_cbranch_scc0 label_01FC
+SALU                   | 0001d4: 8700FF14 000003FF                            s_and_b32 s0, s20, lit(0x000003ff)
+SALU                   | 0001dc: 90108614                                     s_lshr_b32 s16, s20, 6
+SALU                   | 0001e0: 8F008500                                     s_lshl_b32 s0, s0, 5
+SALU                   | 0001e4: 8710FF10 001FFFF0                            s_and_b32 s16, s16, lit(0x001ffff0)
+carga de descriptor (s | 0001ec: F408000B 00000000                            s_load_dwordx4 s[0:3], s[22:23], s0
+VALU                   | 0001f4: 4A080610                                     v_add_nc_u32 v4, s16, v3
+saltos                 | 0001f8: BF820021                                     s_branch label_0280
+carga de descriptor (s | 0001fc: F4080008 FA000740                            s_load_dwordx4 s[0:3], s[16:17], 0x000740
+SALU                   | 000204: 8F0E8214                                     s_lshl_b32 s14, s20, 2
+VALU                   | 000208: 7E0A0303                                     v_mov_b32 v5, v3
+SALU                   | 00020c: 870EFF0E 1FFFFFFC                            s_and_b32 s14, s14, lit(0x1ffffffc)
+máscara EXEC           | 000214: 87EA047E                                     s_and_b64 vcc, exec, s[4:5]
+esperas/relleno        | 000218: BF8CC07F                                     s_waitcnt lgkmcnt(0)
+carga escalar de const | 00021c: F4200000 1C000000                            s_buffer_load_dword s0, s[0:3], s14
+SALU                   | 000224: BE8E0380                                     s_mov_b32 s14, 0
+saltos                 | 000228: BF870004                                     s_cbranch_vccnz label_023C
+esperas/relleno        | 00022c: BF8CC07F                                     s_waitcnt lgkmcnt(0)
+SALU                   | 000230: 900E8F00                                     s_lshr_b32 s14, s0, 15
+SALU                   | 000234: 8101C10E                                     s_add_i32 s1, s14, -1
+VALU                   | 000238: 260A0601                                     v_min_u32 v5, s1, v3
+SALU                   | 00023c: B0017FFF                                     s_movk_i32 s1, 0x7fff
+VALU                   | 000240: 7E0802C1                                     v_mov_b32 v4, -1
+esperas/relleno        | 000244: BF8CC07F                                     s_waitcnt lgkmcnt(0)
+SALU                   | 000248: 87120100                                     s_and_b32 s18, s0, s1
+SALU                   | 00024c: BF060112                                     s_cmp_eq_u32 s18, s1
+saltos                 | 000250: BF85000E                                     s_cbranch_scc1 label_028C
+carga de descriptor (s | 000254: F4080008 FA000400                            s_load_dwordx4 s[0:3], s[16:17], 0x000400
+VALU                   | 00025c: D7460004 04150812                            v_lshl_add_u32 v4, s18, 4, v5
+esperas/relleno        | 000264: BF8CC07F                                     s_waitcnt lgkmcnt(0)
+carga escalar de const | 000268: F4200000 FA0007F8                            s_buffer_load_dword s0, s[0:3], 0x0007f8
+esperas/relleno        | 000270: BF8CC07F                                     s_waitcnt lgkmcnt(0)
+SALU                   | 000274: 8F008500                                     s_lshl_b32 s0, s0, 5
+carga de descriptor (s | 000278: F408000B 00000000                            s_load_dwordx4 s[0:3], s[22:23], s0
+esperas/relleno        | 000280: BF8CC07F                                     s_waitcnt lgkmcnt(0)
+memoria vectorial / LD | 000284: E0002000 80000404                            buffer_load_format_x v4, v4, s[0:3], 0 idxen
+esperas/relleno        | 00028c: 7E000000                                     v_nop
+máscara EXEC           | 000290: BE80047E                                     s_mov_b64 s[0:1], exec
+esperas/relleno        | 000294: BF8C3F70                                     s_waitcnt vmcnt(0)
+máscara EXEC           | 000298: 7D2208C1                                     v_cmpx_lt_i32 exec, -1, v4
+VALU                   | 00029c: 2C1A0890                                     v_lshrrev_b32 v13, 16, v4
+VALU                   | 0002a0: 360608FF 0000FFFF                            v_and_b32 v3, lit(0x0000ffff), v4
+máscara EXEC           | 0002a8: 8AFE7E00                                     s_andn2_b64 exec, s[0:1], exec
+saltos                 | 0002ac: BF880019                                     s_cbranch_execz label_0314
+VALU                   | 0002b0: 7E080C0F                                     v_cvt_f32_u32 v4, s15
+SALU                   | 0002b4: 81830F80                                     s_sub_i32 s3, 0, s15
+VALU                   | 0002b8: 7E085704                                     v_rcp_iflag_f32 v4, v4
+VALU                   | 0002bc: 0E0808FF 4F7FFFFE                            v_mul_legacy_f32 v4, lit(0x4f7ffffe), v4
+VALU                   | 0002c4: 7E080F04                                     v_cvt_u32_f32 v4, v4
+VALU                   | 0002c8: 7E040504                                     v_readfirstlane_b32 s2, v4
+SALU                   | 0002cc: 93030203                                     s_mul_i32 s3, s3, s2
+SALU                   | 0002d0: 9A830302                                     s_mul_hi_u32 s3, s2, s3
+SALU                   | 0002d4: 81020302                                     s_add_i32 s2, s2, s3
+VALU                   | 0002d8: D56A0004 00000503                            v_mul_hi_u32 v4, v3, s2
+VALU                   | 0002e0: D5690005 00001F04                            v_mul_lo_u32 v5, v4, s15
+VALU                   | 0002e8: 4A0C0881                                     v_add_nc_u32 v6, 1, v4
+VALU                   | 0002ec: 4C060B03                                     v_sub_nc_u32 v3, v3, v5
+VALU                   | 0002f0: 7D86060F                                     v_cmp_le_u32 vcc, s15, v3
+VALU                   | 0002f4: 4E0A060F                                     v_subrev_nc_u32 v5, s15, v3
+VALU                   | 0002f8: 02080D04                                     v_cndmask_b32 v4, v4, v6, vcc
+VALU                   | 0002fc: 02060B03                                     v_cndmask_b32 v3, v3, v5, vcc
+VALU                   | 000300: 4A0A0881                                     v_add_nc_u32 v5, 1, v4
+VALU                   | 000304: 7D86060F                                     v_cmp_le_u32 vcc, s15, v3
+VALU                   | 000308: 4E0C060F                                     v_subrev_nc_u32 v6, s15, v3
+VALU                   | 00030c: 021A0B04                                     v_cndmask_b32 v13, v4, v5, vcc
+VALU                   | 000310: 02060D03                                     v_cndmask_b32 v3, v3, v6, vcc
+máscara EXEC           | 000314: BEFE0400                                     s_mov_b64 exec, s[0:1]
+VALU                   | 000318: 34060684                                     v_lshlrev_b32 v3, 4, v3
+carga escalar de const | 00031c: F424000C FA000000                            s_buffer_load_dwordx2 s[0:1], s[24:27], null
+máscara EXEC           | 000324: 87EA047E                                     s_and_b64 vcc, exec, s[4:5]
+memoria vectorial / LD | 000328: E034100C 80060303                            buffer_load_dwordx2 v[3:4], v3, s[24:27], 0 offen offset:12
+esperas/relleno        | 000330: BF8CC07F                                     s_waitcnt lgkmcnt(0)
+SALU                   | 000334: 8F008400                                     s_lshl_b32 s0, s0, 4
+SALU                   | 000338: 8702FF00 001FFFF0                            s_and_b32 s2, s0, lit(0x001ffff0)
+SALU                   | 000340: 8F008201                                     s_lshl_b32 s0, s1, 2
+SALU                   | 000344: 881C8C02                                     s_or_b32 s28, s2, 12
+SALU                   | 000348: 8100001C                                     s_add_i32 s0, s28, s0
+esperas/relleno        | 00034c: BF8C3F70                                     s_waitcnt vmcnt(0)
+VALU                   | 000350: 360A08FF 0000FFFF                            v_and_b32 v5, lit(0x0000ffff), v4
+VALU                   | 000358: 340C0682                                     v_lshlrev_b32 v6, 2, v3
+VALU                   | 00035c: 360E06FF 0000007F                            v_and_b32 v7, lit(0x0000007f), v3
+VALU                   | 000364: D5480008 021D0F03                            v_bfe_u32 v8, v3, 7, 7
+VALU                   | 00036c: 2C080890                                     v_lshrrev_b32 v4, 16, v4
+VALU                   | 000370: 34060681                                     v_lshlrev_b32 v3, 1, v3
+VALU                   | 000374: D7710005 0415FF06 00010000                   v_and_or_b32 v5, v6, lit(0x00010000), v5
+VALU                   | 000380: 4A260E81                                     v_add_nc_u32 v19, 1, v7
+VALU                   | 000384: 4A0E1081                                     v_add_nc_u32 v7, 1, v8
+VALU                   | 000388: D7710006 0411FF03 00010000                   v_and_or_b32 v6, v3, lit(0x00010000), v4
+VALU                   | 000394: D7460012 00010305                            v_lshl_add_u32 v18, v5, 1, s0
+VALU                   | 00039c: 7E0A0280                                     v_mov_b32 v5, 0
+saltos                 | 0003a0: BF870011                                     s_cbranch_vccnz label_03E8
+VALU                   | 0003a4: D5690001 00020313                            v_mul_lo_u32 v1, v19, v1
+SALU                   | 0003ac: 8F000781                                     s_lshl_b32 s0, 1, s7
+VALU                   | 0003b0: D5690005 00020513                            v_mul_lo_u32 v5, v19, v2
+SALU                   | 0003b8: 81000006                                     s_add_i32 s0, s6, s0
+SALU                   | 0003bc: 83800E00                                     s_min_u32 s0, s0, s14
+SALU                   | 0003c0: 81800600                                     s_sub_i32 s0, s0, s6
+VALU                   | 0003c4: 4C280300                                     v_sub_nc_u32 v20, v0, v1
+VALU                   | 0003c8: D5690001 00020507                            v_mul_lo_u32 v1, v7, v2
+VALU                   | 0003d0: D5690013 00022600                            v_mul_lo_u32 v19, s0, v19
+VALU                   | 0003d8: D5690007 00020E00                            v_mul_lo_u32 v7, s0, v7
+VALU                   | 0003e0: 4C180300                                     v_sub_nc_u32 v12, v0, v1
+saltos                 | 0003e4: BF820002                                     s_branch label_03F0
+VALU                   | 0003e8: 7E180300                                     v_mov_b32 v12, v0
+VALU                   | 0003ec: 7E280300                                     v_mov_b32 v20, v0
+VALU                   | 0003f0: 7E2C0513                                     v_readfirstlane_b32 s22, v19
+VALU                   | 0003f4: 7E2E0507                                     v_readfirstlane_b32 s23, v7
+máscara EXEC           | 0003f8: BE94047E                                     s_mov_b64 s[20:21], exec
+máscara EXEC           | 0003fc: 7DA22700                                     v_cmpx_lt_u32 exec, v0, v19
+saltos                 | 000400: BF8800C3                                     s_cbranch_execz label_0710
+VALU                   | 000404: D7460001 04490314                            v_lshl_add_u32 v1, v20, 1, v18
+carga escalar de const | 00040c: F4240384 FA000000                            s_buffer_load_dwordx2 s[14:15], s[8:11], null
+carga escalar de const | 000414: F42C0004 FA000060                            s_buffer_load_dwordx8 s[0:7], s[8:11], 0x000060
+VALU                   | 00041c: 360402FF 7FFFFFFC                            v_and_b32 v2, lit(0x7ffffffc), v1
+VALU                   | 000424: 2C020281                                     v_lshrrev_b32 v1, 1, v1
+memoria vectorial / LD | 000428: E0301000 80060202                            buffer_load_dword v2, v2, s[24:27], 0 offen
+VALU                   | 000430: 36020281                                     v_and_b32 v1, 1, v1
+VALU                   | 000434: 7D840281                                     v_cmp_eq_u32 vcc, 1, v1
+esperas/relleno        | 000438: BF8CC07F                                     s_waitcnt lgkmcnt(0)
+SALU                   | 00043c: 9010870E                                     s_lshr_b32 s16, s14, 7
+SALU                   | 000440: 900E830E                                     s_lshr_b32 s14, s14, 3
+SALU                   | 000444: 8710FF10 01FFFFFC                            s_and_b32 s16, s16, lit(0x01fffffc)
+SALU                   | 00044c: 870EBC0E                                     s_and_b32 s14, s14, 60
+SALU                   | 000450: BF068003                                     s_cmp_eq_u32 s3, 0
+esperas/relleno        | 000454: BF8C3F70                                     s_waitcnt vmcnt(0)
+VALU                   | 000458: 360604FF 0000FFFF                            v_and_b32 v3, lit(0x0000ffff), v2
+VALU                   | 000460: 2C040490                                     v_lshrrev_b32 v2, 16, v2
+VALU                   | 000464: 02100503                                     v_cndmask_b32 v8, v3, v2, vcc
+VALU                   | 000468: D5430001 0042100E                            v_mad_u32_u24 v1, s14, v8, s16
+memoria vectorial / LD | 000470: E0341000 80020101                            buffer_load_dwordx2 v[1:2], v1, s[8:11], 0 offen
+esperas/relleno        | 000478: BF8C3F70                                     s_waitcnt vmcnt(0)
+VALU                   | 00047c: 34060488                                     v_lshlrev_b32 v3, 8, v2
+VALU                   | 000480: 7E040CF9 00050602                            v_cvt_f32_u32 v2, v2 src0_sel:WORD_1
+VALU                   | 000488: D7440003 03FE0303 0C060500                   v_perm_b32 v3, v3, v1, lit(0x0c060500)
+VALU                   | 000494: 2C020288                                     v_lshrrev_b32 v1, 8, v1
+VALU                   | 000498: D54B000E 00080D02                            v_fma_f32 v14, v2, s6, s2
+VALU                   | 0004a0: 7E080D03                                     v_cvt_f32_u32 v4, v3
+VALU                   | 0004a4: 7E020D01                                     v_cvt_f32_u32 v1, v1
+VALU                   | 0004a8: D54B0004 00040B04                            v_fma_f32 v4, v4, s5, s1
+VALU                   | 0004b0: D54B0003 00000901                            v_fma_f32 v3, v1, s4, s0
+saltos                 | 0004b8: BF850009                                     s_cbranch_scc1 label_04E0
+SALU                   | 0004bc: BF068103                                     s_cmp_eq_u32 s3, 1
+máscara EXEC           | 0004c0: 8580807E                                     s_cselect_b64 s[0:1], exec, 0
+VALU                   | 0004c4: D5010001 00020903                            v_cndmask_b32 v1, v3, v4, s[0:1]
+VALU                   | 0004cc: D5010004 00021D04                            v_cndmask_b32 v4, v4, v14, s[0:1]
+VALU                   | 0004d4: D5010003 0002070E                            v_cndmask_b32 v3, v14, v3, s[0:1]
+VALU                   | 0004dc: 7E1C0301                                     v_mov_b32 v14, v1
+carga escalar de const | 0004e0: F4200004 FA00000C                            s_buffer_load_dword s0, s[8:11], 0x00000c
+esperas/relleno        | 0004e8: BF8CC07F                                     s_waitcnt lgkmcnt(0)
+SALU                   | 0004ec: 90018300                                     s_lshr_b32 s1, s0, 3
+SALU                   | 0004f0: 90028700                                     s_lshr_b32 s2, s0, 7
+SALU                   | 0004f4: 8701BC01                                     s_and_b32 s1, s1, 60
+SALU                   | 0004f8: 8702FF02 01FFFFFC                            s_and_b32 s2, s2, lit(0x01fffffc)
+SALU                   | 000500: 87008F00                                     s_and_b32 s0, s0, 15
+VALU                   | 000504: D5430001 000A1001                            v_mad_u32_u24 v1, s1, v8, s2
+SALU                   | 00050c: BF078200                                     s_cmp_lg_u32 s0, 2
+saltos                 | 000510: BF850003                                     s_cbranch_scc1 label_0520
+memoria vectorial / LD | 000514: E0341000 80020101                            buffer_load_dwordx2 v[1:2], v1, s[8:11], 0 offen
+saltos                 | 00051c: BF820006                                     s_branch label_0538
+memoria vectorial / LD | 000520: E8C11000 80020101                            tbuffer_load_format_xy v[1:2], v1, s[8:11], 0 offen format:[BUF_FMT_16_16_SNORM]
+esperas/relleno        | 000528: BF8C3F70                                     s_waitcnt vmcnt(0)
+VALU                   | 00052c: 0E020207                                     v_mul_legacy_f32 v1, s7, v1
+VALU                   | 000530: 0E040407                                     v_mul_legacy_f32 v2, s7, v2
+esperas/relleno        | 000534: BF800000                                     s_nop 0x0000
+SALU                   | 000538: 9000830F                                     s_lshr_b32 s0, s15, 3
+SALU                   | 00053c: 9001870F                                     s_lshr_b32 s1, s15, 7
+SALU                   | 000540: 8700BC00                                     s_and_b32 s0, s0, 60
+SALU                   | 000544: 8701FF01 01FFFFFC                            s_and_b32 s1, s1, lit(0x01fffffc)
+VALU                   | 00054c: D5430008 00061000                            v_mad_u32_u24 v8, s0, v8, s1
+SALU                   | 000554: 87008F0F                                     s_and_b32 s0, s15, 15
+SALU                   | 000558: BF078600                                     s_cmp_lg_u32 s0, 6
+saltos                 | 00055c: BF850003                                     s_cbranch_scc1 label_056C
+memoria vectorial / LD | 000560: E9C31000 80020808                            tbuffer_load_format_xyzw v[8:11], v8, s[8:11], 0 offen format:[BUF_FMT_8_8_8_8_UNORM]
+saltos                 | 000568: BF820003                                     s_branch label_0578
+memoria vectorial / LD | 00056c: E0381000 80020808                            buffer_load_dwordx4 v[8:11], v8, s[8:11], 0 offen
+esperas/relleno        | 000574: BF800000                                     s_nop 0x0000
+carga de descriptor (s | 000578: F4080006 FA000020                            s_load_dwordx4 s[0:3], s[12:13], 0x000020
+carga de descriptor (s | 000580: F4080106 FA000060                            s_load_dwordx4 s[4:7], s[12:13], 0x000060
+esperas/relleno        | 000588: BF8CC07F                                     s_waitcnt lgkmcnt(0)
+memoria vectorial / LD | 00058c: E0302000 80010D0D                            buffer_load_dword v13, v13, s[4:7], 0 idxen
+esperas/relleno        | 000594: 7E000000                                     v_nop
+carga de descriptor (s | 000598: F4080106 FA000080                            s_load_dwordx4 s[4:7], s[12:13], 0x000080
+esperas/relleno        | 0005a0: BF8C3F70                                     s_waitcnt vmcnt(0)
+VALU                   | 0005a4: 362E1AFF 0000FFFF                            v_and_b32 v23, lit(0x0000ffff), v13
+VALU                   | 0005ac: D548001B 022D0B0D                            v_bfe_u32 v27, v13, 5, 11
+VALU                   | 0005b4: D51A000D 0001030D                            v_lshlrev_b32 v13, v13, 1
+memoria vectorial / LD | 0005bc: E0382000 80000F17                            buffer_load_dwordx4 v[15:18], v23, s[0:3], 0 idxen
+memoria vectorial / LD | 0005c4: E0382010 80001317                            buffer_load_dwordx4 v[19:22], v23, s[0:3], 0 idxen offset:16
+memoria vectorial / LD | 0005cc: E0382020 80001717                            buffer_load_dwordx4 v[23:26], v23, s[0:3], 0 idxen offset:32
+esperas/relleno        | 0005d4: BF8CC07F                                     s_waitcnt lgkmcnt(0)
+memoria vectorial / LD | 0005d8: E0302000 80011B1B                            buffer_load_dword v27, v27, s[4:7], 0 idxen
+esperas/relleno        | 0005e0: 7E000000                                     v_nop
+carga de descriptor (s | 0005e4: F4080006 FA0000A0                            s_load_dwordx4 s[0:3], s[12:13], 0x0000a0
+esperas/relleno        | 0005ec: BF8CC07F                                     s_waitcnt lgkmcnt(0)
+carga escalar de const | 0005f0: F4280400 FA0000D0                            s_buffer_load_dwordx4 s[16:19], s[0:3], 0x0000d0
+carga escalar de const | 0005f8: F4300000 FA000160                            s_buffer_load_dwordx16 s[0:15], s[0:3], 0x000160
+esperas/relleno        | 000600: BF8CC07F                                     s_waitcnt lgkmcnt(0)
+SALU                   | 000604: 941DFF13 00100000                            s_bfe_i32 s29, s19, lit(0x00100000)
+VALU                   | 00060c: 7E3A0A1D                                     v_cvt_f32_i32 v29, s29
+esperas/relleno        | 000610: BF8C3F73                                     s_waitcnt vmcnt(3)
+VALU                   | 000614: 0E3824FF 3D000000                            v_mul_legacy_f32 v28, lit(0x3d000000), v18
+VALU                   | 00061c: 0E1E1D0F                                     v_mul_legacy_f32 v15, v15, v14
+VALU                   | 000620: 0A242410                                     v_subrev_f32 v18, s16, v18
+esperas/relleno        | 000624: BF8C3F72                                     s_waitcnt vmcnt(2)
+VALU                   | 000628: 0E3C2CFF 3D000000                            v_mul_legacy_f32 v30, lit(0x3d000000), v22
+SALU                   | 000630: 9410FF13 00100010                            s_bfe_i32 s16, s19, lit(0x00100010)
+VALU                   | 000638: 7E38431C                                     v_trunc_f32 v28, v28
+VALU                   | 00063c: 561E2704                                     v_fmac_f32 v15, v4, v19
+VALU                   | 000640: 0E201D10                                     v_mul_legacy_f32 v16, v16, v14
+VALU                   | 000644: 0A262C11                                     v_subrev_f32 v19, s17, v22
+VALU                   | 000648: 7E3E0A10                                     v_cvt_f32_i32 v31, s16
+VALU                   | 00064c: 562438FF C2000000                            v_fmac_f32 v18, lit(0xc2000000), v28
+VALU                   | 000654: 082C3B1C                                     v_sub_f32 v22, v28, v29
+VALU                   | 000658: 7E38431E                                     v_trunc_f32 v28, v30
+VALU                   | 00065c: 0E1C1D11                                     v_mul_legacy_f32 v14, v17, v14
+VALU                   | 000660: 56202904                                     v_fmac_f32 v16, v4, v20
+esperas/relleno        | 000664: BF8C3F71                                     s_waitcnt vmcnt(1)
+VALU                   | 000668: 561E2F03                                     v_fmac_f32 v15, v3, v23
+VALU                   | 00066c: 56242CFF 42000000                            v_fmac_f32 v18, lit(0x42000000), v22
+VALU                   | 000674: 562638FF C2000000                            v_fmac_f32 v19, lit(0xc2000000), v28
+VALU                   | 00067c: 08223F1C                                     v_sub_f32 v17, v28, v31
+VALU                   | 000680: 561C2B04                                     v_fmac_f32 v14, v4, v21
+VALU                   | 000684: 56203103                                     v_fmac_f32 v16, v3, v24
+VALU                   | 000688: 06081F12                                     v_add_f32 v4, v18, v15
+VALU                   | 00068c: 0A1E3412                                     v_subrev_f32 v15, s18, v26
+VALU                   | 000690: 562622FF 42000000                            v_fmac_f32 v19, lit(0x42000000), v17
+VALU                   | 000698: 561C3303                                     v_fmac_f32 v14, v3, v25
+VALU                   | 00069c: 0E220802                                     v_mul_legacy_f32 v17, s2, v4
+VALU                   | 0006a0: 0E240801                                     v_mul_legacy_f32 v18, s1, v4
+VALU                   | 0006a4: 06062113                                     v_add_f32 v3, v19, v16
+VALU                   | 0006a8: 0E200803                                     v_mul_legacy_f32 v16, s3, v4
+VALU                   | 0006ac: 0E080800                                     v_mul_legacy_f32 v4, s0, v4
+VALU                   | 0006b0: 061E1F0E                                     v_add_f32 v15, v14, v15
+VALU                   | 0006b4: 56240605                                     v_fmac_f32 v18, s5, v3
+VALU                   | 0006b8: 56220606                                     v_fmac_f32 v17, s6, v3
+VALU                   | 0006bc: 56080604                                     v_fmac_f32 v4, s4, v3
+VALU                   | 0006c0: 56200607                                     v_fmac_f32 v16, s7, v3
+esperas/relleno        | 0006c4: BF8C3F70                                     s_waitcnt vmcnt(0)
+VALU                   | 0006c8: 36061B1B                                     v_and_b32 v3, v27, v13
+VALU                   | 0006cc: 56241E09                                     v_fmac_f32 v18, s9, v15
+VALU                   | 0006d0: 56221E0A                                     v_fmac_f32 v17, s10, v15
+VALU                   | 0006d4: 56081E08                                     v_fmac_f32 v4, s8, v15
+VALU                   | 0006d8: 56201E0B                                     v_fmac_f32 v16, s11, v15
+VALU                   | 0006dc: 7D8A0680                                     v_cmp_ne_u32 vcc, 0, v3
+VALU                   | 0006e0: 061A220E                                     v_add_f32 v13, s14, v17
+VALU                   | 0006e4: 0606080C                                     v_add_f32 v3, s12, v4
+VALU                   | 0006e8: 061C200F                                     v_add_f32 v14, s15, v16
+VALU                   | 0006ec: 0608240D                                     v_add_f32 v4, s13, v18
+VALU                   | 0006f0: D5010010 01A9010D                            v_cndmask_b32 v16, v13, 0, vcc
+VALU                   | 0006f8: D5010011 01A9E50E                            v_cndmask_b32 v17, v14, 1.0, vcc
+VALU                   | 000700: D501000F 01A90104                            v_cndmask_b32 v15, v4, 0, vcc
+VALU                   | 000708: D501000E 01A90103                            v_cndmask_b32 v14, v3, 0, vcc
+máscara EXEC           | 000710: BEFE0414                                     s_mov_b64 exec, s[20:21]
+máscara EXEC           | 000714: BE80047E                                     s_mov_b64 s[0:1], exec
+máscara EXEC           | 000718: 7DA20F00                                     v_cmpx_lt_u32 exec, v0, v7
+saltos                 | 00071c: BF880014                                     s_cbranch_execz label_0770
+VALU                   | 000720: 4A060D0C                                     v_add_nc_u32 v3, v12, v6
+VALU                   | 000724: D7460003 00710503                            v_lshl_add_u32 v3, v3, 2, s28
+esperas/relleno        | 00072c: BF800000                                     s_nop 0x0000
+memoria vectorial / LD | 000730: E0301000 80060303                            buffer_load_dword v3, v3, s[24:27], 0 offen
+esperas/relleno        | 000738: BF8C3F70                                     s_waitcnt vmcnt(0)
+VALU                   | 00073c: 360806FF 0000007F                            v_and_b32 v4, lit(0x0000007f), v3
+VALU                   | 000744: D5480006 021D0F03                            v_bfe_u32 v6, v3, 7, 7
+VALU                   | 00074c: D5480003 021D1D03                            v_bfe_u32 v3, v3, 14, 7
+VALU                   | 000754: 4A080B04                                     v_add_nc_u32 v4, v4, v5
+VALU                   | 000758: D7470006 022A0B06                            v_add_lshl_u32 v6, v6, v5, 10
+VALU                   | 000760: D7470003 02520B03                            v_add_lshl_u32 v3, v3, v5, 20
+VALU                   | 000768: D7720003 040E0D04                            v_or3_b32 v3, v4, v6, v3
+máscara EXEC           | 000770: BEFE0400                                     s_mov_b64 exec, s[0:1]
+SALU                   | 000774: BF068016                                     s_cmp_eq_u32 s22, 0
+SALU                   | 000778: B00E0080                                     s_movk_i32 s14, 0x0080
+máscara EXEC           | 00077c: 8580807E                                     s_cselect_b64 s[0:1], exec, 0
+SALU                   | 000780: BF068017                                     s_cmp_eq_u32 s23, 0
+máscara EXEC           | 000784: 8582807E                                     s_cselect_b64 s[2:3], exec, 0
+SALU                   | 000788: BF0A160E                                     s_cmp_lt_u32 s14, s22
+máscara EXEC           | 00078c: 8584807E                                     s_cselect_b64 s[4:5], exec, 0
+SALU                   | 000790: BF0A170E                                     s_cmp_lt_u32 s14, s23
+máscara EXEC           | 000794: 8586807E                                     s_cselect_b64 s[6:7], exec, 0
+SALU                   | 000798: 88800200                                     s_or_b64 s[0:1], s[0:1], s[2:3]
+SALU                   | 00079c: 88820604                                     s_or_b64 s[2:3], s[4:5], s[6:7]
+SALU                   | 0007a0: 88800002                                     s_or_b64 s[0:1], s[2:3], s[0:1]
+VALU                   | 0007a4: D5010004 00010280                            v_cndmask_b32 v4, 0, 1, s[0:1]
+VALU                   | 0007ac: 7E000504                                     v_readfirstlane_b32 s0, v4
+SALU                   | 0007b0: 87000081                                     s_and_b32 s0, 1, s0
+SALU                   | 0007b4: BF068100                                     s_cmp_eq_u32 s0, 1
+máscara EXEC           | 0007b8: BE80047E                                     s_mov_b64 s[0:1], exec
+máscara EXEC           | 0007bc: 8582807E                                     s_cselect_b64 s[2:3], exec, 0
+VALU                   | 0007c0: D5010004 00090216                            v_cndmask_b32 v4, s22, 1, s[2:3]
+VALU                   | 0007c8: D5010005 00090217                            v_cndmask_b32 v5, s23, 1, s[2:3]
+SALU                   | 0007d0: 8984C102                                     s_xor_b64 s[4:5], s[2:3], -1
+VALU                   | 0007d4: 7E0C0504                                     v_readfirstlane_b32 s6, v4
+VALU                   | 0007d8: 7E0E0505                                     v_readfirstlane_b32 s7, v5
+máscara EXEC           | 0007dc: 7DA40080                                     v_cmpx_eq_u32 exec, 0, v0
+saltos                 | 0007e0: BF88000D                                     s_cbranch_execz label_0818
+SALU                   | 0007e4: 8F078C07                                     s_lshl_b32 s7, s7, 12
+máscara EXEC           | 0007e8: 8AEA027E                                     s_andn2_b64 vcc, exec, s[2:3]
+SALU                   | 0007ec: 88060607                                     s_or_b32 s6, s7, s6
+SALU                   | 0007f0: BEFC0306                                     s_mov_b32 m0, s6
+SALU                   | 0007f4: BF900009                                     s_sendmsg sendmsg(MSG_GS_ALLOC_REQ, GS_OP_NOP, 0)
+esperas/relleno        | 0007f8: BF8C0000                                     s_waitcnt 0x0000
+saltos                 | 0007fc: BF870006                                     s_cbranch_vccnz label_0818
+SALU                   | 000800: BF8A0000                                     s_barrier
+VALU                   | 000804: 7E087081                                     v_bfrev_b32 v4, 1
+memoria vectorial / LD | 000808: F80008C0 00000000                            exp pos0, off, off, off, off done
+memoria vectorial / LD | 000810: F8000941 00000004                            exp prim, v4, off, off, off done
+esperas/relleno        | 000818: BF8CFF0F                                     s_waitcnt expcnt(0)
+máscara EXEC           | 00081c: BEFE0400                                     s_mov_b64 exec, s[0:1]
+SALU                   | 000820: BF8A0000                                     s_barrier
+VALU                   | 000824: 7D880017                                     v_cmp_gt_u32 vcc, s23, v0
+SALU                   | 000828: 8780046A                                     s_and_b64 s[0:1], vcc, s[4:5]
+máscara EXEC           | 00082c: BE862400                                     s_and_saveexec_b64 s[6:7], s[0:1]
+saltos                 | 000830: BF880012                                     s_cbranch_execz label_087C
+VALU                   | 000834: D5480004 02291503                            v_bfe_u32 v4, v3, 10, 10
+VALU                   | 00083c: D5480005 02292903                            v_bfe_u32 v5, v3, 20, 10
+VALU                   | 000844: 360C06FF 000003FF                            v_and_b32 v6, lit(0x000003ff), v3
+VALU                   | 00084c: 7D860816                                     v_cmp_le_u32 vcc, s22, v4
+VALU                   | 000850: D4C30002 00020A16                            v_cmp_le_u32 s[2:3], s22, v5
+VALU                   | 000858: D4C30000 00020C16                            v_cmp_le_u32 s[0:1], s22, v6
+SALU                   | 000860: 8882026A                                     s_or_b64 s[2:3], vcc, s[2:3]
+SALU                   | 000864: 88800200                                     s_or_b64 s[0:1], s[0:1], s[2:3]
+VALU                   | 000868: D5010003 0001FF03 80000000                   v_cndmask_b32 v3, v3, lit(0x80000000), s[0:1]
+memoria vectorial / LD | 000874: F8000941 00000003                            exp prim, v3, off, off, off done
+esperas/relleno        | 00087c: BF8CFF0F                                     s_waitcnt expcnt(0)
+máscara EXEC           | 000880: BEFE0406                                     s_mov_b64 exec, s[6:7]
+VALU                   | 000884: 7D880016                                     v_cmp_gt_u32 vcc, s22, v0
+SALU                   | 000888: 8780046A                                     s_and_b64 s[0:1], vcc, s[4:5]
+máscara EXEC           | 00088c: BE802400                                     s_and_saveexec_b64 s[0:1], s[0:1]
+saltos                 | 000890: BF880006                                     s_cbranch_execz label_08AC
+memoria vectorial / LD | 000894: F80008CF 11100F0E                            exp pos0, v14, v15, v16, v17 done
+memoria vectorial / LD | 00089c: F8000203 00000201                            exp param0, v1, v2, off, off
+memoria vectorial / LD | 0008a4: F800021F 0B0A0908                            exp param1, v8, v9, v10, v11
+saltos                 | 0008ac: BF810000                                     s_endpgm
+
+## 2. Final (ACO, GFX11), con categoría y a qué alimenta (desc/addr/ctl/val)
+
+H desc           BB0   | s1: %0:s[9] = s_movk_i32 imm:-32768
+H desc           BB0   | s1: %0:s[0] = s_mov_b32 0x1fff7d
+J                BB0   | s_delay_alu salu_cycle_1 next salu_cycle_1
+A desc           BB0   | s1: %18:s[1],  s1: %1094:scc = s_min_u32 %17:s[0], %1090:s[16]
+A desc           BB0   | s1: %20:s[1],  s1: %1095:scc = s_lshl_b32 (is24bit)%18:s[1], 5
+A desc           BB0   | s1: %47:s[2],  s1: %1118:scc = s_min_u32 0x1ffffd, %1090:s[16]
+J                BB0   | s_delay_alu salu_cycle_1 skip_4 salu_cycle_1
+A desc           BB0   | s1: %48:s[2],  s1: %1119:scc = s_lshl_b32 (is24bit)%47:s[2], 5
+K                BB0   | s_clause imm:1
+A desc           BB0   | s4: %21:s[20-23] = s_load_dwordx4 %16:s[8-9], 0x50, %20:s[1] storage:buffer semantics:private,reorder
+A desc           BB0   | s4: %49:s[24-27] = s_load_dwordx4 %16:s[8-9], 0x50, %48:s[2] storage:buffer semantics:private,reorder
+A addr,desc      BB0   | s1: %26:s[5],  s1: %1101:scc = s_add_u32 %1085:s[11], 64
+A addr,desc      BB0   | s1: %28:s[5],  s1: %1102:scc = s_bfe_u32 %26:s[5], 0x1b0005
+J                BB0   | s_delay_alu salu_cycle_1
+A addr,desc      BB0   | s1: %29:s[5],  s1: %1103:scc = s_lshl_b32 %28:s[5], 5
+K                BB0   | s_waitcnt lgkmcnt(0)
+A desc           BB0   | s1: %23:s[21] = s_bitset0_b32 14, %1097:s[21]
+A addr,desc      BB0   | s4: %30:s[28-31] = s_buffer_load_dwordx4 %24:s[20-23], %29:s[5] storage:buffer semantics:private,reorder
+G ctl            BB0   | s2: %0:exec = s_mov_b64 -1
+A addr,desc      BB0   | s1: %0:s[6] = s_bfm_b32 20, 0
+A addr,desc      BB0   | s1: %0:s[7] = s_bfm_b32 19, 1
+A addr,desc      BB0   | s1: %0:s[17] = s_bfm_b32 1, 20
+A desc           BB0   | s1: %50:s[25] = s_bitset0_b32 14, %1121:s[25]
+K                BB0   | s_waitcnt lgkmcnt(0)
+A addr,desc      BB0   | s1: %33:s[18],  s1: %1108:scc = s_lshr_b32 %1106:s[30], 30
+A addr,desc      BB0   | s1: %35:s[19],  s1: %1109:scc = s_min_u32 %1105:s[29], %34:s[7]
+A addr,desc      BB0   | s1: %1110:scc = s_cmp_eq_i32 %33:s[18], 0
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A addr,desc      BB0   | s1: %37:s[19] = s_cselect_b32 %35:s[19], %31:s[6], %1110:scc
+A addr,desc      BB0   | s1: %41:s[32],  s1: %1113:scc = s_bfe_u32 %1106:s[30], 0x160008
+A addr,desc      BB0   | s1: %43:s[32],  s1: %1114:scc = s_add_u32 %41:s[32], %42:s[17]
+A addr,desc      BB0   | s1: %1115:scc = s_cmp_eq_i32 %33:s[18], 2
+J                BB0   | s_delay_alu salu_cycle_1
+A addr,desc      BB0   | s1: %45:s[32] = s_cselect_b32 %43:s[32], %37:s[19], %1115:scc
+H desc           BB0   | s1: %0:s[33] = s_mov_b32 %1115:scc
+A addr,desc      BB0   | s1: %53:s[32],  s1: %1125:scc = s_lshl_b32 (is24bit)%45:s[32], 4
+A addr,desc      BB0   | s4: %54:s[36-39] = s_buffer_load_dwordx4 %51:s[24-27], %53:s[32] storage:buffer semantics:private,reorder
+H addr,desc      BB0   | s1: %0:s[34] = s_movk_i32 imm:32767
+A desc           BB0   | s1: %0:s[35] = s_bfm_b32 1, 22
+A addr,desc      BB0   | s1: %0:s[40] = s_bfm_b32 10, 22
+A addr,desc      BB0   | s1: %1942:scc = s_cmp_eq_i32 %33:s[18], 0
+J                BB0   | s_delay_alu salu_cycle_1
+A addr,desc      BB0   | s1: %55:s[29] = s_cselect_b32 0, %1105:s[29], %1942:scc
+A desc           BB0   | s1: %56:s[41],  s1: %1132:scc = s_bfe_u32 %1106:s[30], 0x80000
+A desc           BB0   | s1: %60:s[42],  s1: %1135:scc = s_and_b32 %1106:s[30], %59:s[34]
+A addr,desc      BB0   | s1: %1136:scc = s_cmp_eq_i32 %33:s[18], 1
+A desc           BB0   | s1: %57:s[41] = s_mul_i32 %56:s[41], %1941:s[33]
+H addr           BB0   | s1: %0:s[43] = s_mov_b32 %1136:scc
+A desc           BB0   | s1: %62:s[42] = s_cselect_b32 %60:s[42], %57:s[41], %1136:scc
+K                BB0   | s_waitcnt lgkmcnt(0)
+A addr,desc      BB0   | s1: %1140:s[29],  s1: %1139:scc = s_add_u32 %55:s[29], %1126:s[36]
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+H desc           BB0   | s1: %0:s[44] = s_mov_b32 %1139:scc
+A desc           BB0   | s1: %64:s[42],  s1: %1141:scc = s_add_u32 %62:s[42], %1127:s[37]
+A desc           BB0   | s1: %65:s[42],  s1: %1143:scc = s_add_u32 %64:s[42], %1944:s[44]
+A desc           BB0   | s1: %1157:scc = s_cmp_lt_u32 %1140:s[29], %79:s[35]
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+H desc           BB0   | s1: %0:s[45] = s_mov_b32 %1157:scc
+A desc           BB0   | s1: %82:s[42],  s1: %1159:scc = s_bfe_u32 %65:s[42], 0x80000
+A desc           BB0   | s1: %83:s[42],  s1: %1160:scc = s_sub_i32 %82:s[42], %1945:s[45]
+A addr,desc      BB0   | s1: %86:s[29],  s1: %1162:scc = s_add_u32 %1140:s[29], %85:s[40]
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A desc           BB0   | s1: %87:s[46],  s1: %1163:scc = s_lshr_b32 %86:s[29], 31
+A desc           BB0   | s1: %88:s[42],  s1: %1164:scc = s_lshl_b32 %83:s[42], 1
+A desc           BB0   | s1: %89:s[42],  s1: %1165:scc = s_or_b32 %88:s[42], %87:s[46]
+J                BB0   | s_delay_alu salu_cycle_1 next salu_cycle_1
+A desc           BB0   | s1: %90:s[42],  s1: %1166:scc = s_min_u32 %89:s[42], 63
+A desc           BB0   | s1: %91:s[42],  s1: %1167:scc = s_add_u32 %90:s[42], %17:s[0]
+J                BB0   | s_delay_alu salu_cycle_1 next salu_cycle_1
+A desc           BB0   | s1: %92:s[42],  s1: %1168:scc = s_min_u32 %91:s[42], %1090:s[16]
+A desc           BB0   | s1: %112:s[42],  s1: %1174:scc = s_lshl_b32 (is24bit)%92:s[42], 5
+A desc           BB0   | s4: %113:s[44-47] = s_load_dwordx4 %16:s[8-9], 0x50, %112:s[42] storage:buffer semantics:private,reorder
+A addr,desc      BB0   | s1: %118:s[48],  s1: %1179:scc = s_add_u32 %1084:s[10], 0x740
+J                BB0   | s_delay_alu salu_cycle_1 next salu_cycle_1
+A addr,desc      BB0   | s1: %119:s[48],  s1: %1180:scc = s_bfe_u32 %118:s[48], 0x1b0005
+A addr,desc      BB0   | s1: %120:s[48],  s1: %1181:scc = s_lshl_b32 %119:s[48], 5
+A addr,desc      BB0   | s4: %121:s[48-51] = s_buffer_load_dwordx4 %24:s[20-23], %120:s[48] storage:buffer semantics:private,reorder
+K                BB0   | s_waitcnt lgkmcnt(0)
+A addr,desc      BB0   | s1: %122:s[51],  s1: %1186:scc = s_min_u32 %1183:s[49], %34:s[7]
+A addr,desc      BB0   | s1: %123:s[52],  s1: %1187:scc = s_lshr_b32 %1184:s[50], 30
+J                BB0   | s_delay_alu salu_cycle_1 next salu_cycle_1
+A addr,desc      BB0   | s1: %1188:scc = s_cmp_eq_u32 %1187:scc, 0
+A addr,desc      BB0   | s1: %125:s[51] = s_cselect_b32 %122:s[51], %31:s[6], %1188:scc
+H addr,desc      BB0   | s1: %0:s[53] = s_mov_b32 %1188:scc
+A addr,desc      BB0   | s1: %126:s[54],  s1: %1191:scc = s_bfe_u32 %1184:s[50], 0x160008
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A addr,desc      BB0   | s1: %127:s[54],  s1: %1192:scc = s_add_u32 %126:s[54], %42:s[17]
+A addr,desc      BB0   | s1: %1193:scc = s_cmp_eq_i32 %123:s[52], 2
+A addr,desc      BB0   | s1: %129:s[54] = s_cselect_b32 %127:s[54], %125:s[51], %1193:scc
+H desc           BB0   | s1: %0:s[55] = s_mov_b32 %1193:scc
+A addr,desc      BB0   | s1: %130:s[54],  s1: %1196:scc = s_lshl_b32 (is24bit)%129:s[54], 4
+A addr,desc      BB0   | s4: %131:s[56-59] = s_buffer_load_dwordx4 %51:s[24-27], %130:s[54] storage:buffer semantics:private,reorder
+A desc           BB0   | s1: %162:s[10],  s1: %1240:scc = s_addk_i32 %1084:s[10] imm:1024
+J                BB0   | s_delay_alu salu_cycle_1 next salu_cycle_1
+A desc           BB0   | s1: %163:s[10],  s1: %1241:scc = s_bfe_u32 %162:s[10], 0x1b0005
+A desc           BB0   | s1: %164:s[10],  s1: %1242:scc = s_lshl_b32 %163:s[10], 5
+A desc           BB0   | s4: %165:s[60-63] = s_buffer_load_dwordx4 %24:s[20-23], %164:s[10] storage:buffer semantics:private,reorder
+K                BB0   | s_waitcnt lgkmcnt(0)
+A desc           BB0   | s1: %166:s[63],  s1: %1247:scc = s_min_u32 %1244:s[61], %34:s[7]
+A desc           BB0   | s1: %167:s[64],  s1: %1248:scc = s_lshr_b32 %1245:s[62], 30
+J                BB0   | s_delay_alu salu_cycle_1 next salu_cycle_1
+A desc           BB0   | s1: %1249:scc = s_cmp_eq_u32 %1248:scc, 0
+A desc           BB0   | s1: %169:s[63] = s_cselect_b32 %166:s[63], %31:s[6], %1249:scc
+H desc           BB0   | s1: %0:s[65] = s_mov_b32 %1249:scc
+A desc           BB0   | s1: %170:s[66],  s1: %1252:scc = s_bfe_u32 %1245:s[62], 0x160008
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A desc           BB0   | s1: %171:s[66],  s1: %1253:scc = s_add_u32 %170:s[66], %42:s[17]
+A desc           BB0   | s1: %1254:scc = s_cmp_eq_i32 %167:s[64], 2
+A desc           BB0   | s1: %173:s[66] = s_cselect_b32 %171:s[66], %169:s[63], %1254:scc
+H desc           BB0   | s1: %0:s[67] = s_mov_b32 %1254:scc
+A desc           BB0   | s1: %174:s[66],  s1: %1257:scc = s_lshl_b32 (is24bit)%173:s[66], 4
+A desc           BB0   | s4: %175:s[68-71] = s_buffer_load_dwordx4 %51:s[24-27], %174:s[66] storage:buffer semantics:private,reorder
+E addr,ctl       BB0   | v1: %8:v[1] = v_and_b32 63, %1092:v[0]
+E addr,ctl       BB0   | s2: %0:s[18-19] = s_bfm_b64 32, 32
+H addr,desc      BB0   | s1: %0:s[72] = s_movk_i32 imm:16383
+H addr,desc      BB0   | s1: %0:s[73] = s_movk_i32 imm:16384
+H addr           BB0   | s1: %0:s[74] = s_mov_b32 0x45495676
+E addr,ctl       BB0   | v1: %104:v[0] = v_and_b32 0xffffffc0, %1092:v[0]
+A addr           BB0   | s1: %68:s[30],  s1: %1144:scc = s_lshr_b32 %1106:s[30], 15
+E addr,ctl       BB0   | v1: %9:v[2] = v_bfm_b32 %8:v[1], 0
+A addr           BB0   | s1: %69:s[75],  s1: %1145:scc = s_and_b32 %66:s[72], %68:s[30]
+J                BB0   | s_delay_alu salu_cycle_1 skip_2 salu_cycle_1
+A addr           BB0   | s1: %70:s[75],  s1: %1146:scc = s_lshl_b32 (is16bit)%69:s[75], 8
+A addr           BB0   | s1: %71:s[30],  s1: %1147:scc = s_and_b32 %68:s[30], %59:s[34]
+A addr,desc      BB0   | s1: %204:s[77],  s1: %1298:scc = s_add_u32 %1085:s[11], 32
+A addr,desc      BB0   | s1: %205:s[77],  s1: %1299:scc = s_bfe_u32 %204:s[77], 0x1b0005
+E addr,ctl       BB0   | v1: %96:v[1] = v_add_u32 0xffffffe0, %8:v[1]
+A addr,desc      BB0   | s1: %206:s[77],  s1: %1300:scc = s_lshl_b32 %205:s[77], 5
+A addr           BB0   | s1: %1951:scc = s_cmp_lt_u32 %71:s[30], %72:s[73]
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A addr           BB0   | s1: %74:s[30] = s_cselect_b32 %71:s[30], %70:s[75], %1951:scc
+A addr,desc      BB0   | s1: %209:s[78],  s1: %1305:scc = s_add_u32 %1085:s[11], 0x60
+A addr,desc      BB0   | s1: %210:s[78],  s1: %1306:scc = s_bfe_u32 %209:s[78], 0x1b0005
+J                BB0   | s_delay_alu salu_cycle_1
+A addr,desc      BB0   | s1: %211:s[78],  s1: %1307:scc = s_lshl_b32 %210:s[78], 5
+K                BB0   | s_clause imm:1
+A addr,desc      BB0   | s4: %207:s[80-83] = s_buffer_load_dwordx4 %24:s[20-23], %206:s[77] storage:buffer semantics:private,reorder
+A addr,desc      BB0   | s4: %212:s[76-79] = s_buffer_load_dwordx4 %24:s[20-23], %211:s[78] storage:buffer semantics:private,reorder
+E addr,ctl       BB0   | v1: %12:v[2] = v_cndmask_b32 %9:v[2], -1, %10:s[18-19]
+E addr,ctl       BB0   | s2: %0:s[18-19] = s_bfm_b64 32, 0
+K                BB0   | s_waitcnt_depctr sa_sdst(0)
+E addr,ctl       BB0   | v1: %97:v[1] = v_cndmask_b32 %96:v[1], 0, %93:s[18-19]
+J                BB0   | s_delay_alu valu_dep_1 skip_3 salu_cycle_1
+E addr,ctl       BB0   | v1: %98:v[1] = v_bfm_b32 %97:v[1], 0
+K                BB0   | s_waitcnt lgkmcnt(0)
+A addr,desc      BB0   | s1: %213:s[79],  s1: %1312:scc = s_min_u32 %1309:s[77], %34:s[7]
+A addr,desc      BB0   | s1: %214:s[84],  s1: %1313:scc = s_lshr_b32 %1310:s[78], 30
+A addr,desc      BB0   | s1: %1314:scc = s_cmp_eq_u32 %1313:scc, 0
+J                BB0   | s_delay_alu salu_cycle_1 skip_2 salu_cycle_1
+A addr,desc      BB0   | s1: %216:s[79] = s_cselect_b32 %213:s[79], %31:s[6], %1314:scc
+H addr,desc      BB0   | s1: %0:s[85] = s_mov_b32 %1314:scc
+A addr,desc      BB0   | s1: %217:s[86],  s1: %1317:scc = s_bfe_u32 %1310:s[78], 0x160008
+A addr,desc      BB0   | s1: %218:s[86],  s1: %1318:scc = s_add_u32 %217:s[86], %42:s[17]
+A addr,desc      BB0   | s1: %1319:scc = s_cmp_eq_i32 %214:s[84], 2
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+H desc           BB0   | s1: %0:s[87] = s_mov_b32 %1319:scc
+A addr,desc      BB0   | s1: %220:s[86] = s_cselect_b32 %218:s[86], %216:s[79], %1319:scc
+A addr,desc      BB0   | s1: %221:s[86],  s1: %1322:scc = s_lshl_b32 (is24bit)%220:s[86], 4
+A addr,desc      BB0   | s4: %222:s[88-91] = s_buffer_load_dwordx4 %51:s[24-27], %221:s[86] storage:buffer semantics:private,reorder
+A addr           BB0   | s1: %1153:scc = s_cmp_eq_i32 %1104:s[28], %76:s[74]
+E addr,ctl       BB0   | v1: %99:v[1] = v_bcnt_u32_b32 %98:v[1], 0
+A addr           BB0   | s1: %108:s[29] = s_bitset0_b32 31, %86:s[29]
+H addr           BB0   | s1: %0:s[92] = s_mov_b32 %1153:scc
+A addr           BB0   | s1: %0:scc = s_cmp_lg_i32 %1943:s[43], 0
+J                BB0   | s_delay_alu valu_dep_1 skip_1 salu_cycle_1
+E addr,ctl       BB0   | v1: %101:v[2] = v_bcnt_u32_b32 %12:v[2], %99:v[1]
+A addr           BB0   | s1: %75:s[30] = s_cselect_b32 %74:s[30], %1128:s[38], %1954:scc
+A addr           BB0   | s1: %78:s[30] = s_mul_i32 %75:s[30], %1955:s[92]
+J                BB0   | s_delay_alu valu_dep_1
+E addr,ctl       BB0   | v1: %105:v[0] = v_add_u32 %104:v[0], %101:v[2]
+B addr           BB0   | s1: %1171:scc = s_cmp_lt_u32 3, %78:s[30]
+H desc           BB0   | s2: %0:s[36-37] = s_mov_b64 %0:s[44-45]
+H desc           BB0   | s2: %0:s[38-39] = s_mov_b64 %0:s[46-47]
+B addr           BB0   | s1: %111:s[93] = s_cselect_b32 %108:s[29], -16, %1171:scc
+A addr,desc      BB0   | s1: %0:scc = s_cmp_lg_i32 %1946:s[53], 0
+J                BB0   | s_delay_alu salu_cycle_1 skip_4 salu_cycle_1
+A addr,desc      BB0   | s1: %132:s[49] = s_cselect_b32 0, %1183:s[49], %1956:scc
+A desc           BB0   | s1: %133:s[94],  s1: %1203:scc = s_bfe_u32 %1184:s[50], 0x80000
+A desc           BB0   | s1: %135:s[95],  s1: %1206:scc = s_and_b32 %1184:s[50], %59:s[34]
+A desc           BB0   | s1: %1207:scc = s_cmp_eq_i32 %123:s[52], 1
+A desc           BB0   | s1: %134:s[94] = s_mul_i32 %133:s[94], %1947:s[55]
+A desc           BB0   | s1: %137:s[95] = s_cselect_b32 %135:s[95], %134:s[94], %1207:scc
+A addr           BB0   | s1: %141:s[50],  s1: %1215:scc = s_lshr_b32 %1184:s[50], 15
+J                BB0   | s_delay_alu salu_cycle_1 next salu_cycle_1
+A addr           BB0   | s1: %142:s[97],  s1: %1216:scc = s_and_b32 %66:s[72], %141:s[50]
+A addr           BB0   | s1: %143:s[97],  s1: %1217:scc = s_lshl_b32 (is16bit)%142:s[97], 8
+A addr           BB0   | s1: %144:s[50],  s1: %1218:scc = s_and_b32 %141:s[50], %59:s[34]
+J                BB0   | s_delay_alu salu_cycle_1 next salu_cycle_1
+A addr           BB0   | s1: %1219:scc = s_cmp_lt_u32 %144:s[50], %72:s[73]
+A addr           BB0   | s1: %146:s[50] = s_cselect_b32 %144:s[50], %143:s[97], %1219:scc
+A addr           BB0   | s1: %1224:scc = s_cmp_eq_i32 %1182:s[48], %76:s[74]
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+H addr           BB0   | s1: %0:s[98] = s_mov_b32 %1224:scc
+A addr,desc      BB0   | s1: %1211:s[49],  s1: %1210:scc = s_add_u32 %132:s[49], %1197:s[56]
+H desc           BB0   | s1: %0:s[99] = s_mov_b32 %1210:scc
+A desc           BB0   | s1: %139:s[95],  s1: %1212:scc = s_add_u32 %137:s[95], %1198:s[57]
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A desc           BB0   | s1: %140:s[95],  s1: %1214:scc = s_add_u32 %139:s[95], %1959:s[99]
+A addr           BB0   | s1: %1960:scc = s_cmp_eq_i32 %123:s[52], 1
+A addr           BB0   | s1: %147:s[50] = s_cselect_b32 %146:s[50], %1199:s[58], %1960:scc
+A desc           BB0   | s1: %1228:scc = s_cmp_lt_u32 %1211:s[49], %79:s[35]
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+H desc           BB0   | s1: %0:s[100] = s_mov_b32 %1228:scc
+A desc           BB0   | s1: %152:s[95],  s1: %1230:scc = s_bfe_u32 %140:s[95], 0x80000
+A desc           BB0   | s1: %153:s[95],  s1: %1231:scc = s_sub_i32 %152:s[95], %1961:s[100]
+A addr,desc      BB0   | s1: %253:s[101],  s1: %1366:scc = s_add_u32 %1085:s[11], 0x80
+J                BB0   | s_delay_alu salu_cycle_1 next salu_cycle_1
+A addr,desc      BB0   | s1: %254:s[101],  s1: %1367:scc = s_bfe_u32 %253:s[101], 0x1b0005
+A addr,desc      BB0   | s1: %255:s[101],  s1: %1368:scc = s_lshl_b32 %254:s[101], 5
+A addr,desc      BB0   | s4: %256:s[52-55] = s_buffer_load_dwordx4 %24:s[20-23], %255:s[101] storage:buffer semantics:private,reorder
+A addr,desc      BB0   | s1: %257:s[102],  s1: %1373:scc = s_min_u32 %1302:s[81], %34:s[7]
+A addr,desc      BB0   | s1: %258:s[103],  s1: %1374:scc = s_lshr_b32 %1303:s[82], 30
+J                BB0   | s_delay_alu salu_cycle_1 next salu_cycle_1
+A addr,desc      BB0   | s1: %1375:scc = s_cmp_eq_u32 %1374:scc, 0
+A addr,desc      BB0   | s1: %260:s[102] = s_cselect_b32 %257:s[102], %31:s[6], %1375:scc
+H addr,desc      BB0   | s1: %0:s[104] = s_mov_b32 %1375:scc
+A addr,desc      BB0   | s1: %261:s[105],  s1: %1378:scc = s_bfe_u32 %1303:s[82], 0x160008
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A addr,desc      BB0   | s1: %262:s[105],  s1: %1379:scc = s_add_u32 %261:s[105], %42:s[17]
+A addr,desc      BB0   | s1: %1380:scc = s_cmp_eq_i32 %258:s[103], 2
+H desc           BB0   | s1: %0:vcc_lo = s_mov_b32 %1380:scc
+A addr,desc      BB0   | s1: %264:s[105] = s_cselect_b32 %262:s[105], %260:s[102], %1380:scc
+J                BB0   | s_delay_alu salu_cycle_1 skip_3 salu_cycle_1
+A addr,desc      BB0   | s1: %265:s[105],  s1: %1383:scc = s_lshl_b32 (is24bit)%264:s[105], 4
+A addr,desc      BB0   | s4: %266:s[56-59] = s_buffer_load_dwordx4 %51:s[24-27], %265:s[105] storage:buffer semantics:private,reorder
+A addr           BB0   | s1: %149:s[50] = s_mul_i32 %147:s[50], %1958:s[98]
+A addr,desc      BB0   | s1: %154:s[49],  s1: %1233:scc = s_add_u32 %1211:s[49], %85:s[40]
+A desc           BB0   | s1: %155:vcc_hi,  s1: %1234:scc = s_lshr_b32 %154:s[49], 31
+A desc           BB0   | s1: %156:s[95],  s1: %1235:scc = s_lshl_b32 %153:s[95], 1
+J                BB0   | s_delay_alu salu_cycle_1 next salu_cycle_1
+A desc           BB0   | s1: %157:s[95],  s1: %1236:scc = s_or_b32 %156:s[95], %155:vcc_hi
+A desc           BB0   | s1: %158:s[95],  s1: %1237:scc = s_min_u32 %157:s[95], 63
+J                BB0   | s_delay_alu salu_cycle_1 next salu_cycle_1
+A desc           BB0   | s1: %159:s[95],  s1: %1238:scc = s_add_u32 %158:s[95], %17:s[0]
+A desc           BB0   | s1: %160:s[95],  s1: %1239:scc = s_min_u32 %159:s[95], %1090:s[16]
+A desc           BB0   | s1: %0:scc = s_cmp_lg_i32 %1948:s[65], 0
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A desc           BB0   | s1: %176:s[61] = s_cselect_b32 0, %1244:s[61], %1964:scc
+A desc           BB0   | s1: %177:vcc_hi,  s1: %1264:scc = s_bfe_u32 %1245:s[62], 0x80000
+A desc           BB0   | s1: %178:s[67] = s_mul_i32 %177:vcc_hi, %1949:s[67]
+A desc           BB0   | s1: %179:vcc_hi,  s1: %1267:scc = s_and_b32 %1245:s[62], %59:s[34]
+A desc           BB0   | s1: %1268:scc = s_cmp_eq_i32 %167:s[64], 1
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A desc           BB0   | s1: %181:s[67] = s_cselect_b32 %179:vcc_hi, %178:s[67], %1268:scc
+A desc           BB0   | s1: %1272:s[61],  s1: %1271:scc = s_add_u32 %176:s[61], %1258:s[68]
+H desc           BB0   | s1: %0:s[1] = s_mov_b32 %1271:scc
+A desc           BB0   | s1: %183:s[67],  s1: %1273:scc = s_add_u32 %181:s[67], %1259:s[69]
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A desc           BB0   | s1: %184:s[67],  s1: %1275:scc = s_add_u32 %183:s[67], %1966:s[1]
+A desc           BB0   | s1: %185:s[62],  s1: %1276:scc = s_lshr_b32 %1245:s[62], 15
+A desc           BB0   | s1: %186:s[2],  s1: %1277:scc = s_and_b32 %66:s[72], %185:s[62]
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A desc           BB0   | s1: %187:s[2],  s1: %1278:scc = s_lshl_b32 (is16bit)%186:s[2], 8
+A desc           BB0   | s1: %188:s[62],  s1: %1279:scc = s_and_b32 %185:s[62], %59:s[34]
+A desc           BB0   | s1: %1280:scc = s_cmp_lt_u32 %188:s[62], %72:s[73]
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A desc           BB0   | s1: %190:s[62] = s_cselect_b32 %188:s[62], %187:s[2], %1280:scc
+A desc           BB0   | s1: %1967:scc = s_cmp_eq_i32 %167:s[64], 1
+A desc           BB0   | s1: %191:s[62] = s_cselect_b32 %190:s[62], %1260:s[70], %1967:scc
+A desc           BB0   | s1: %1286:scc = s_cmp_lt_u32 %1272:s[61], %79:s[35]
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+H desc           BB0   | s1: %0:s[5] = s_mov_b32 %1286:scc
+A desc           BB0   | s1: %194:s[67],  s1: %1288:scc = s_bfe_u32 %184:s[67], 0x80000
+A desc           BB0   | s1: %195:s[67],  s1: %1289:scc = s_sub_i32 %194:s[67], %1968:s[5]
+A desc           BB0   | s1: %196:s[61],  s1: %1291:scc = s_add_u32 %1272:s[61], %85:s[40]
+K                BB0   | s_waitcnt lgkmcnt(0)
+A addr,desc      BB0   | s1: %296:s[10],  s1: %1427:scc = s_min_u32 %1370:s[53], %34:s[7]
+A addr,desc      BB0   | s1: %297:s[18],  s1: %1428:scc = s_lshr_b32 %1371:s[54], 30
+J                BB0   | s_delay_alu salu_cycle_1 next salu_cycle_1
+A addr,desc      BB0   | s1: %1429:scc = s_cmp_eq_u32 %1428:scc, 0
+H addr,desc      BB0   | s1: %0:s[19] = s_mov_b32 %1429:scc
+A addr,desc      BB0   | s1: %299:s[10] = s_cselect_b32 %296:s[10], %31:s[6], %1429:scc
+A addr,desc      BB0   | s1: %300:s[28],  s1: %1432:scc = s_bfe_u32 %1371:s[54], 0x160008
+J                BB0   | s_delay_alu salu_cycle_1 skip_2 salu_cycle_1
+A addr,desc      BB0   | s1: %301:s[28],  s1: %1433:scc = s_add_u32 %300:s[28], %42:s[17]
+K                BB0   | s_waitcnt_depctr sa_sdst(0)
+A addr,desc      BB0   | s1: %1434:scc = s_cmp_eq_i32 %297:s[18], 2
+H desc           BB0   | s1: %0:s[31] = s_mov_b32 %1434:scc
+A addr,desc      BB0   | s1: %303:s[28] = s_cselect_b32 %301:s[28], %299:s[10], %1434:scc
+J                BB0   | s_delay_alu salu_cycle_1 skip_3 salu_cycle_1
+A addr,desc      BB0   | s1: %304:s[28],  s1: %1437:scc = s_lshl_b32 (is24bit)%303:s[28], 4
+A addr,desc      BB0   | s4: %305:s[68-71] = s_buffer_load_dwordx4 %51:s[24-27], %304:s[28] storage:buffer semantics:private,reorder
+A desc           BB0   | s1: %197:s[32],  s1: %1292:scc = s_lshr_b32 %196:s[61], 31
+A desc           BB0   | s1: %198:s[67],  s1: %1293:scc = s_lshl_b32 %195:s[67], 1
+A desc           BB0   | s1: %199:s[67],  s1: %1294:scc = s_or_b32 %198:s[67], %197:s[32]
+J                BB0   | s_delay_alu salu_cycle_1 next salu_cycle_1
+A desc           BB0   | s1: %200:s[67],  s1: %1295:scc = s_min_u32 %199:s[67], 63
+A desc           BB0   | s1: %201:s[67],  s1: %1296:scc = s_add_u32 %200:s[67], %17:s[0]
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A desc           BB0   | s1: %202:s[67],  s1: %1297:scc = s_min_u32 %201:s[67], %1090:s[16]
+A addr,desc      BB0   | s1: %0:scc = s_cmp_lg_i32 %1952:s[85], 0
+A addr,desc      BB0   | s1: %223:s[77] = s_cselect_b32 0, %1309:s[77], %1971:scc
+A desc           BB0   | s1: %224:s[33],  s1: %1329:scc = s_bfe_u32 %1310:s[78], 0x80000
+A desc           BB0   | s1: %226:s[41],  s1: %1332:scc = s_and_b32 %1310:s[78], %59:s[34]
+A desc           BB0   | s1: %1333:scc = s_cmp_eq_i32 %214:s[84], 1
+A desc           BB0   | s1: %225:s[33] = s_mul_i32 %224:s[33], %1953:s[87]
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A desc           BB0   | s1: %228:s[41] = s_cselect_b32 %226:s[41], %225:s[33], %1333:scc
+A addr,desc      BB0   | s1: %1337:s[77],  s1: %1336:scc = s_add_u32 %223:s[77], %1323:s[88]
+H desc           BB0   | s1: %0:s[43] = s_mov_b32 %1336:scc
+A desc           BB0   | s1: %230:s[41],  s1: %1338:scc = s_add_u32 %228:s[41], %1324:s[89]
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A desc           BB0   | s1: %231:s[41],  s1: %1340:scc = s_add_u32 %230:s[41], %1973:s[43]
+A addr           BB0   | s1: %232:s[78],  s1: %1341:scc = s_lshr_b32 %1310:s[78], 15
+A addr           BB0   | s1: %233:s[48],  s1: %1342:scc = s_and_b32 %66:s[72], %232:s[78]
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A addr           BB0   | s1: %234:s[48],  s1: %1343:scc = s_lshl_b32 (is16bit)%233:s[48], 8
+A addr           BB0   | s1: %235:s[78],  s1: %1344:scc = s_and_b32 %232:s[78], %59:s[34]
+A addr           BB0   | s1: %1345:scc = s_cmp_lt_u32 %235:s[78], %72:s[73]
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A addr           BB0   | s1: %237:s[78] = s_cselect_b32 %235:s[78], %234:s[48], %1345:scc
+A addr           BB0   | s1: %1974:scc = s_cmp_eq_i32 %214:s[84], 1
+A addr           BB0   | s1: %238:s[78] = s_cselect_b32 %237:s[78], %1325:s[90], %1974:scc
+A addr           BB0   | s1: %1350:scc = s_cmp_eq_i32 %1308:s[76], %76:s[74]
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A addr           BB0   | s1: %240:s[78] = s_mul_i32 %238:s[78], %1350:scc
+A desc           BB0   | s1: %1354:scc = s_cmp_lt_u32 %1337:s[77], %79:s[35]
+H desc           BB0   | s1: %0:s[51] = s_mov_b32 %1354:scc
+A desc           BB0   | s1: %243:s[41],  s1: %1356:scc = s_bfe_u32 %231:s[41], 0x80000
+J                BB0   | s_delay_alu salu_cycle_1 skip_2 salu_cycle_1
+A desc           BB0   | s1: %244:s[41],  s1: %1357:scc = s_sub_i32 %243:s[41], %1975:s[51]
+A addr,desc      BB0   | s1: %245:s[77],  s1: %1359:scc = s_add_u32 %1337:s[77], %85:s[40]
+A addr,desc      BB0   | s1: %336:s[11],  s1: %1481:scc = s_addk_i32 %1085:s[11] imm:160
+A addr,desc      BB0   | s1: %337:s[11],  s1: %1482:scc = s_bfe_u32 %336:s[11], 0x1b0005
+J                BB0   | s_delay_alu salu_cycle_1 skip_4 salu_cycle_1
+A addr,desc      BB0   | s1: %338:s[11],  s1: %1483:scc = s_lshl_b32 %337:s[11], 5
+A addr,desc      BB0   | s4: %339:s[84-87] = s_buffer_load_dwordx4 %24:s[20-23], %338:s[11] storage:buffer semantics:private,reorder
+K                BB0   | s_waitcnt lgkmcnt(0)
+A addr,desc      BB0   | s1: %340:s[7],  s1: %1488:scc = s_min_u32 %1485:s[85], %34:s[7]
+A addr,desc      BB0   | s1: %341:s[55],  s1: %1489:scc = s_lshr_b32 %1486:s[86], 30
+A addr,desc      BB0   | s1: %1490:scc = s_cmp_eq_u32 %1489:scc, 0
+J                BB0   | s_delay_alu salu_cycle_1 skip_2 salu_cycle_1
+A addr,desc      BB0   | s1: %343:s[7] = s_cselect_b32 %340:s[7], %31:s[6], %1490:scc
+H addr,desc      BB0   | s1: %0:s[63] = s_mov_b32 %1490:scc
+A addr,desc      BB0   | s1: %344:s[64],  s1: %1493:scc = s_bfe_u32 %1486:s[86], 0x160008
+A addr,desc      BB0   | s1: %345:s[64],  s1: %1494:scc = s_add_u32 %344:s[64], %42:s[17]
+A addr,desc      BB0   | s1: %1495:scc = s_cmp_eq_i32 %341:s[55], 2
+J                BB0   | s_delay_alu salu_cycle_1
+A addr,desc      BB0   | s1: %347:s[64] = s_cselect_b32 %345:s[64], %343:s[7], %1495:scc
+H desc           BB0   | s1: %0:s[65] = s_mov_b32 %1495:scc
+A addr,desc      BB0   | s1: %348:s[64],  s1: %1498:scc = s_lshl_b32 (is24bit)%347:s[64], 4
+A addr,desc      BB0   | s4: %349:s[24-27] = s_buffer_load_dwordx4 %51:s[24-27], %348:s[64] storage:buffer semantics:private,reorder
+A desc           BB0   | s1: %246:s[66],  s1: %1360:scc = s_lshr_b32 %245:s[77], 31
+A desc           BB0   | s1: %247:s[41],  s1: %1361:scc = s_lshl_b32 %244:s[41], 1
+J                BB0   | s_delay_alu salu_cycle_1 next salu_cycle_1
+A desc           BB0   | s1: %248:s[41],  s1: %1362:scc = s_or_b32 %247:s[41], %246:s[66]
+A desc           BB0   | s1: %249:s[41],  s1: %1363:scc = s_min_u32 %248:s[41], 63
+J                BB0   | s_delay_alu salu_cycle_1 next salu_cycle_1
+A desc           BB0   | s1: %250:s[41],  s1: %1364:scc = s_add_u32 %249:s[41], %17:s[0]
+A desc           BB0   | s1: %251:s[41],  s1: %1365:scc = s_min_u32 %250:s[41], %1090:s[16]
+A addr,desc      BB0   | s1: %0:scc = s_cmp_lg_i32 %1962:s[104], 0
+J                BB0   | s_delay_alu salu_cycle_1 skip_4 salu_cycle_1
+A addr,desc      BB0   | s1: %267:s[81] = s_cselect_b32 0, %1302:s[81], %1978:scc
+A desc           BB0   | s1: %268:s[75],  s1: %1390:scc = s_bfe_u32 %1303:s[82], 0x80000
+A desc           BB0   | s1: %270:s[76],  s1: %1393:scc = s_and_b32 %1303:s[82], %59:s[34]
+A desc           BB0   | s1: %1394:scc = s_cmp_eq_i32 %258:s[103], 1
+A desc           BB0   | s1: %269:s[75] = s_mul_i32 %268:s[75], %1963:vcc_lo
+A desc           BB0   | s1: %272:s[76] = s_cselect_b32 %270:s[76], %269:s[75], %1394:scc
+A addr,desc      BB0   | s1: %1398:s[81],  s1: %1397:scc = s_add_u32 %267:s[81], %1384:s[56]
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+H desc           BB0   | s1: %0:s[83] = s_mov_b32 %1397:scc
+A desc           BB0   | s1: %274:s[76],  s1: %1399:scc = s_add_u32 %272:s[76], %1385:s[57]
+A desc           BB0   | s1: %275:s[76],  s1: %1401:scc = s_add_u32 %274:s[76], %1980:s[83]
+A addr           BB0   | s1: %276:s[82],  s1: %1402:scc = s_lshr_b32 %1303:s[82], 15
+J                BB0   | s_delay_alu salu_cycle_1 next salu_cycle_1
+A addr           BB0   | s1: %277:s[87],  s1: %1403:scc = s_and_b32 %66:s[72], %276:s[82]
+A addr           BB0   | s1: %278:s[87],  s1: %1404:scc = s_lshl_b32 (is16bit)%277:s[87], 8
+A addr           BB0   | s1: %279:s[82],  s1: %1405:scc = s_and_b32 %276:s[82], %59:s[34]
+J                BB0   | s_delay_alu salu_cycle_1 next salu_cycle_1
+A addr           BB0   | s1: %1406:scc = s_cmp_lt_u32 %279:s[82], %72:s[73]
+A addr           BB0   | s1: %281:s[82] = s_cselect_b32 %279:s[82], %278:s[87], %1406:scc
+A addr           BB0   | s1: %1981:scc = s_cmp_eq_i32 %258:s[103], 1
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A addr           BB0   | s1: %282:s[82] = s_cselect_b32 %281:s[82], %1386:s[58], %1981:scc
+A addr           BB0   | s1: %1411:scc = s_cmp_eq_i32 %1301:s[80], %76:s[74]
+A addr           BB0   | s1: %284:s[82] = s_mul_i32 %282:s[82], %1411:scc
+A desc           BB0   | s1: %1415:scc = s_cmp_lt_u32 %1398:s[81], %79:s[35]
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+H desc           BB0   | s1: %0:s[88] = s_mov_b32 %1415:scc
+A desc           BB0   | s1: %287:s[76],  s1: %1417:scc = s_bfe_u32 %275:s[76], 0x80000
+A desc           BB0   | s1: %288:s[76],  s1: %1418:scc = s_sub_i32 %287:s[76], %1982:s[88]
+A addr,desc      BB0   | s1: %289:s[81],  s1: %1420:scc = s_add_u32 %1398:s[81], %85:s[40]
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A desc           BB0   | s1: %290:s[89],  s1: %1421:scc = s_lshr_b32 %289:s[81], 31
+A desc           BB0   | s1: %291:s[76],  s1: %1422:scc = s_lshl_b32 %288:s[76], 1
+A desc           BB0   | s1: %292:s[76],  s1: %1423:scc = s_or_b32 %291:s[76], %290:s[89]
+J                BB0   | s_delay_alu salu_cycle_1 next salu_cycle_1
+A desc           BB0   | s1: %293:s[76],  s1: %1424:scc = s_min_u32 %292:s[76], 63
+A desc           BB0   | s1: %294:s[76],  s1: %1425:scc = s_add_u32 %293:s[76], %17:s[0]
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A desc           BB0   | s1: %295:s[76],  s1: %1426:scc = s_min_u32 %294:s[76], %1090:s[16]
+A addr,desc      BB0   | s1: %0:scc = s_cmp_lg_i32 %1969:s[19], 0
+A addr,desc      BB0   | s1: %306:s[53] = s_cselect_b32 0, %1370:s[53], %1983:scc
+A desc           BB0   | s1: %307:s[90],  s1: %1444:scc = s_bfe_u32 %1371:s[54], 0x80000
+A desc           BB0   | s1: %309:s[91],  s1: %1447:scc = s_and_b32 %1371:s[54], %59:s[34]
+A desc           BB0   | s1: %1448:scc = s_cmp_eq_i32 %297:s[18], 1
+A desc           BB0   | s1: %308:s[90] = s_mul_i32 %307:s[90], %1970:s[31]
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A desc           BB0   | s1: %311:s[91] = s_cselect_b32 %309:s[91], %308:s[90], %1448:scc
+A addr,desc      BB0   | s1: %1452:s[53],  s1: %1451:scc = s_add_u32 %306:s[53], %1438:s[68]
+H desc           BB0   | s1: %0:s[94] = s_mov_b32 %1451:scc
+A desc           BB0   | s1: %313:s[91],  s1: %1453:scc = s_add_u32 %311:s[91], %1439:s[69]
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A desc           BB0   | s1: %314:s[91],  s1: %1455:scc = s_add_u32 %313:s[91], %1985:s[94]
+A addr           BB0   | s1: %315:s[54],  s1: %1456:scc = s_lshr_b32 %1371:s[54], 15
+A addr           BB0   | s1: %316:s[96],  s1: %1457:scc = s_and_b32 %66:s[72], %315:s[54]
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A addr           BB0   | s1: %317:s[96],  s1: %1458:scc = s_lshl_b32 (is16bit)%316:s[96], 8
+A addr           BB0   | s1: %318:s[54],  s1: %1459:scc = s_and_b32 %315:s[54], %59:s[34]
+A addr           BB0   | s1: %1460:scc = s_cmp_lt_u32 %318:s[54], %72:s[73]
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A addr           BB0   | s1: %320:s[54] = s_cselect_b32 %318:s[54], %317:s[96], %1460:scc
+A addr           BB0   | s1: %1986:scc = s_cmp_eq_i32 %297:s[18], 1
+A addr           BB0   | s1: %321:s[54] = s_cselect_b32 %320:s[54], %1440:s[70], %1986:scc
+A addr           BB0   | s1: %1465:scc = s_cmp_eq_i32 %1369:s[52], %76:s[74]
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A addr           BB0   | s1: %323:s[54] = s_mul_i32 %321:s[54], %1465:scc
+A desc           BB0   | s1: %1469:scc = s_cmp_lt_u32 %1452:s[53], %79:s[35]
+H desc           BB0   | s1: %0:s[97] = s_mov_b32 %1469:scc
+A desc           BB0   | s1: %326:s[91],  s1: %1471:scc = s_bfe_u32 %314:s[91], 0x80000
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A desc           BB0   | s1: %327:s[91],  s1: %1472:scc = s_sub_i32 %326:s[91], %1987:s[97]
+A addr,desc      BB0   | s1: %328:s[53],  s1: %1474:scc = s_add_u32 %1452:s[53], %85:s[40]
+A desc           BB0   | s1: %329:s[98],  s1: %1475:scc = s_lshr_b32 %328:s[53], 31
+A desc           BB0   | s1: %330:s[91],  s1: %1476:scc = s_lshl_b32 %327:s[91], 1
+J                BB0   | s_delay_alu salu_cycle_1 next salu_cycle_1
+A desc           BB0   | s1: %331:s[91],  s1: %1477:scc = s_or_b32 %330:s[91], %329:s[98]
+A desc           BB0   | s1: %332:s[91],  s1: %1478:scc = s_min_u32 %331:s[91], 63
+J                BB0   | s_delay_alu salu_cycle_1 next salu_cycle_1
+A desc           BB0   | s1: %333:s[91],  s1: %1479:scc = s_add_u32 %332:s[91], %17:s[0]
+A desc           BB0   | s1: %334:s[91],  s1: %1480:scc = s_min_u32 %333:s[91], %1090:s[16]
+A addr,desc      BB0   | s1: %0:scc = s_cmp_lg_i32 %1976:s[63], 0
+J                BB0   | s_delay_alu salu_cycle_1 skip_4 salu_cycle_1
+A addr,desc      BB0   | s1: %350:s[85] = s_cselect_b32 0, %1485:s[85], %1988:scc
+A desc           BB0   | s1: %351:s[99],  s1: %1505:scc = s_bfe_u32 %1486:s[86], 0x80000
+A desc           BB0   | s1: %353:s[100],  s1: %1508:scc = s_and_b32 %1486:s[86], %59:s[34]
+A desc           BB0   | s1: %1509:scc = s_cmp_eq_i32 %341:s[55], 1
+A desc           BB0   | s1: %352:s[99] = s_mul_i32 %351:s[99], %1977:s[65]
+A desc           BB0   | s1: %355:s[100] = s_cselect_b32 %353:s[100], %352:s[99], %1509:scc
+K                BB0   | s_waitcnt lgkmcnt(0)
+A addr,desc      BB0   | s1: %1513:s[85],  s1: %1512:scc = s_add_u32 %350:s[85], %1499:s[24]
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+H desc           BB0   | s1: %0:s[102] = s_mov_b32 %1512:scc
+A desc           BB0   | s1: %357:s[100],  s1: %1514:scc = s_add_u32 %355:s[100], %1500:s[25]
+A desc           BB0   | s1: %358:s[100],  s1: %1516:scc = s_add_u32 %357:s[100], %1990:s[102]
+A addr           BB0   | s1: %359:s[86],  s1: %1517:scc = s_lshr_b32 %1486:s[86], 15
+J                BB0   | s_delay_alu salu_cycle_1 next salu_cycle_1
+A addr           BB0   | s1: %360:s[72],  s1: %1518:scc = s_and_b32 %66:s[72], %359:s[86]
+A addr           BB0   | s1: %361:s[72],  s1: %1519:scc = s_lshl_b32 (is16bit)%360:s[72], 8
+A addr           BB0   | s1: %362:s[86],  s1: %1520:scc = s_and_b32 %359:s[86], %59:s[34]
+J                BB0   | s_delay_alu salu_cycle_1 next salu_cycle_1
+A addr           BB0   | s1: %1521:scc = s_cmp_lt_u32 %362:s[86], %72:s[73]
+A addr           BB0   | s1: %364:s[86] = s_cselect_b32 %362:s[86], %361:s[72], %1521:scc
+A addr           BB0   | s1: %1991:scc = s_cmp_eq_i32 %341:s[55], 1
+E addr,ctl       BB0   | s1: %380:s[4] = s_pack_ll_b32_b16 %1078:s[4], 0
+A desc           BB0   | s1: %384:s[37] = s_bitset0_b32 14, %1176:s[37]
+A addr           BB0   | s1: %365:s[86] = s_cselect_b32 %364:s[86], %1501:s[26], %1991:scc
+A addr           BB0   | s1: %1526:scc = s_cmp_eq_i32 %1484:s[84], %76:s[74]
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A addr           BB0   | s1: %367:s[86] = s_mul_i32 %365:s[86], %1526:scc
+A desc           BB0   | s1: %1530:scc = s_cmp_lt_u32 %1513:s[85], %79:s[35]
+H desc           BB0   | s1: %0:s[103] = s_mov_b32 %1530:scc
+A desc           BB0   | s1: %370:s[100],  s1: %1532:scc = s_bfe_u32 %358:s[100], 0x80000
+J                BB0   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A desc           BB0   | s1: %371:s[100],  s1: %1533:scc = s_sub_i32 %370:s[100], %1992:s[103]
+A addr,desc      BB0   | s1: %372:s[85],  s1: %1535:scc = s_add_u32 %1513:s[85], %85:s[40]
+A desc           BB0   | s1: %373:s[104],  s1: %1536:scc = s_lshr_b32 %372:s[85], 31
+A desc           BB0   | s1: %374:s[100],  s1: %1537:scc = s_lshl_b32 %371:s[100], 1
+J                BB0   | s_delay_alu salu_cycle_1 next salu_cycle_1
+A desc           BB0   | s1: %375:s[100],  s1: %1538:scc = s_or_b32 %374:s[100], %373:s[104]
+A desc           BB0   | s1: %376:s[100],  s1: %1539:scc = s_min_u32 %375:s[100], 63
+J                BB0   | s_delay_alu salu_cycle_1 next salu_cycle_1
+A desc           BB0   | s1: %377:s[100],  s1: %1540:scc = s_add_u32 %376:s[100], %17:s[0]
+A desc           BB0   | s1: %378:s[100],  s1: %1541:scc = s_min_u32 %377:s[100], %1090:s[16]
+E addr,ctl       BB0   | s1: %382:s[105],  s1: %1543:scc = s_lshr_b32 %1086:s[12], 29
+J                BB0   | s_delay_alu salu_cycle_1 next salu_cycle_1
+E addr,ctl       BB0   | s1: %1545:scc = s_cmp_eq_i32 %382:s[105], 0
+E addr           BB0   | s2: %386:vcc = s_cselect_b64 -1, 0, %1545:scc
+G                BB0   | s_cbranch_scc1 block:BB2
+H                BB1   | s1: %0:s[0] = s_mov_b32 %1545:scc
+B addr           BB1   | s1: %389:s[1],  s1: %1549:scc = s_add_u32 %108:s[29], 12
+B addr           BB1   | s1: %1550:scc = s_cmp_lt_u32 15, %78:s[30]
+J                BB1   | s_delay_alu salu_cycle_1 skip_4 salu_cycle_1
+B addr           BB1   | s1: %391:s[1] = s_cselect_b32 %389:s[1], -16, %1550:scc
+C                BB1   | s1: %393:s[1] = s_buffer_load_dword %385:s[36-39], %391:s[1] storage:buffer semantics:private,reorder
+G ctl            BB1   | s1: %394:s[4],  s1: %1554:scc = s_lshl_b32 (is16bit)%380:s[4], %382:s[105]
+K                BB1   | s_waitcnt lgkmcnt(0)
+G                BB1   | s1: %397:s[2],  s1: %1555:scc = s_and_b32 %393:s[1], 0x7f
+G                BB1   | s1: %398:s[5],  s1: %1556:scc = s_add_u32 %397:s[2], 1
+G                BB1   | s1: %403:s[2],  s1: %1558:scc = s_not_b32 %397:s[2]
+F                BB1   | v1: (precise)%399:v[1] = v_cvt_f32_u32 %398:s[5]
+J                BB1   | s_delay_alu valu_dep_1 skip_2 valu_dep_1
+F                BB1   | v1: (precise)%400:v[1] = v_rcp_f32 %399:v[1]
+K                BB1   | s_waitcnt_depctr va_vdst(0)
+F                BB1   | v1: (precise)%401:v[1] = v_mul_f32 0x4f7ffffe, %400:v[1]
+F                BB1   | v1: (precise)%1557:v[1] = v_cvt_u32_f32 %401:v[1]
+J                BB1   | s_delay_alu valu_dep_1 skip_1 salu_cycle_1
+F                BB1   | s1: %0:s[6] = v_readfirstlane_b32 %0:v[1]
+G                BB1   | s1: %404:s[2] = s_mul_i32 %403:s[2], %402:s[6]
+G                BB1   | s1: %405:s[2] = s_mul_hi_u32 %402:s[6], %404:s[2]
+J                BB1   | s_delay_alu salu_cycle_1 skip_2 valu_dep_1
+G                BB1   | s1: %406:s[6],  s1: %1559:scc = s_add_u32 %402:s[6], %405:s[2]
+G                BB1   | s1: %420:s[1],  s1: %1566:scc = s_bfe_u32 %393:s[1], 0x70007
+F                BB1   | v1: %407:v[2] = v_mul_hi_u32 %105:v[0], %406:s[6]
+F                BB1   | v1: %408:v[3] = v_mul_lo_u32 %407:v[2], %398:s[5]
+J                BB1   | s_delay_alu valu_dep_1 next valu_dep_1
+F                BB1   | v1: %409:v[3] = v_sub_u32 %105:v[0], %408:v[3]
+F                BB1   | v1: %1560:v[4],  s2: %1561:s[6-7] = v_subrev_co_u32_e64 %398:s[5], %409:v[3]
+J                BB1   | s_delay_alu valu_dep_1 skip_1 valu_dep_1
+F                BB1   | v1: %415:v[2],  s2: %1930:s[10-11] = v_subbrev_co_u32 -1, %407:v[2], %1561:s[6-7]
+F                BB1   | v1: %416:v[4] = v_cndmask_b32 %1560:v[4], %409:v[3], %1561:s[6-7]
+F                BB1   | s2: %417:s[6-7] = v_cmp_le_u32 %398:s[5], %416:v[4]
+J                BB1   | s_delay_alu valu_dep_1
+F                BB1   | v1: %419:v[2],  s2: %1931:s[6-7] = v_addc_co_u32 0, %415:v[2], %417:s[6-7]
+G                BB1   | s1: %421:s[7],  s1: %1567:scc = s_add_u32 %420:s[1], 1
+G                BB1   | s1: %426:s[1],  s1: %1569:scc = s_not_b32 %420:s[1]
+K                BB1   | s_waitcnt_depctr sa_sdst(0)
+F                BB1   | v1: (precise)%422:v[5] = v_cvt_f32_u32 %421:s[7]
+F                BB1   | v1: %443:v[9] = v_add_u32 %394:s[4], %419:v[2]
+J                BB1   | s_delay_alu valu_dep_2 skip_2 valu_dep_1
+F                BB1   | v1: (precise)%423:v[5] = v_rcp_f32 %422:v[5]
+K                BB1   | s_waitcnt_depctr va_vdst(0)
+F                BB1   | v1: (precise)%424:v[5] = v_mul_f32 0x4f7ffffe, %423:v[5]
+F                BB1   | v1: (precise)%1568:v[5] = v_cvt_u32_f32 %424:v[5]
+J                BB1   | s_delay_alu valu_dep_1 skip_1 salu_cycle_1
+F                BB1   | s1: %0:s[10] = v_readfirstlane_b32 %0:v[5]
+G                BB1   | s1: %427:s[1] = s_mul_i32 %426:s[1], %425:s[10]
+G                BB1   | s1: %428:s[1] = s_mul_hi_u32 %425:s[10], %427:s[1]
+J                BB1   | s_delay_alu salu_cycle_1 next salu_cycle_1
+G                BB1   | s1: %429:s[10],  s1: %1570:scc = s_add_u32 %425:s[10], %428:s[1]
+F                BB1   | v1: %430:v[6] = v_mul_hi_u32 %105:v[0], %429:s[10]
+J                BB1   | s_delay_alu valu_dep_1 next valu_dep_1
+F                BB1   | v1: %431:v[7] = v_mul_lo_u32 %430:v[6], %421:s[7]
+F                BB1   | v1: %432:v[7] = v_sub_u32 %105:v[0], %431:v[7]
+J                BB1   | s_delay_alu valu_dep_1 next valu_dep_1
+F                BB1   | v1: %1571:v[8],  s2: %1572:s[10-11] = v_subrev_co_u32_e64 %421:s[7], %432:v[7]
+F                BB1   | v1: %438:v[6],  s2: %1932:s[18-19] = v_subbrev_co_u32 -1, %430:v[6], %1572:s[10-11]
+F                BB1   | v1: %439:v[8] = v_cndmask_b32 %1571:v[8], %432:v[7], %1572:s[10-11]
+J                BB1   | s_delay_alu valu_dep_1 next valu_dep_1
+F                BB1   | s2: %440:s[10-11] = v_cmp_le_u32 %421:s[7], %439:v[8]
+F                BB1   | v1: %442:v[6],  s2: %1933:s[6-7] = v_addc_co_u32 0, %438:v[6], %440:s[10-11]
+G                BB1   | s_branch block:BB3
+H ctl            BB2   | s1: %0:s[0] = s_mov_b32 %1545:scc
+H                BB2   | v1: %0:v[2] = v_mov_b32 0
+H                BB2   | v1: %0:v[6] = v_mov_b32 0
+H addr           BB2   | v1: %0:v[9] = v_mov_b32 %380:s[4]
+G ctl            BB3   | s1: %1577:scc = s_bitcmp1_b32 %1086:s[12], 28
+G                BB3   | s_cbranch_scc0 block:BB14
+G ctl            BB4   | s1: %1580:scc = s_bitcmp0_b32 %1086:s[12], 27
+G                BB4   | s_cbranch_scc0 block:BB6
+A desc           BB5   | s1: %452:s[13],  s1: %1583:scc = s_and_b32 %1087:s[13], 0xffffffe0
+A desc           BB5   | s1: %454:s[1],  s1: %1584:scc = s_and_b32 %1086:s[12], 0x3ff
+H                BB5   | s1: %0:s[5] = s_mov_b32 %1994:s[0]
+H ctl            BB5   | s2: %0:vcc = s_mov_b64 -1
+A desc           BB5   | s1: %455:s[1],  s1: %1585:scc = s_lshl_b32 (is16bit)%454:s[1], 5
+J                BB5   | s_delay_alu salu_cycle_1 skip_3 salu_cycle_1
+A desc           BB5   | s1: %456:s[13],  s1: %1586:scc = s_add_u32 %452:s[13], %455:s[1]
+E addr           BB5   | s1: %457:s[12],  s1: %1587:scc = s_lshr_b32 %1086:s[12], 6
+H                BB5   | s1: %0:s[1] = s_mov_b32 0
+E addr           BB5   | s1: %459:s[12],  s1: %1588:scc = s_and_b32 %457:s[12], 0x1ffff0
+F                BB5   | v1: %460:v[1] = v_add_u32 %459:s[12], %447:v[9]
+G                BB5   | s_branch block:BB10
+A desc           BB6   | s1: %471:s[95],  s1: %1597:scc = s_lshl_b32 (is24bit)%160:s[95], 5
+A desc           BB6   | s4: %472:s[24-27] = s_load_dwordx4 %16:s[8-9], 0x50, %471:s[95] storage:buffer semantics:private,reorder
+A addr           BB6   | s1: %464:s[12],  s1: %1589:scc = s_lshl_b32 %1086:s[12], 2
+A addr           BB6   | s1: %466:s[49] = s_bitset0_b32 31, %154:s[49]
+A addr           BB6   | s1: %465:s[12],  s1: %1590:scc = s_and_b32 %464:s[12], 0x1ffffffc
+J                BB6   | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+B addr           BB6   | s1: %467:s[49],  s1: %1592:scc = s_add_u32 %466:s[49], %465:s[12]
+B addr           BB6   | s1: %468:s[12],  s1: %1593:scc = s_add_u32 %465:s[12], 3
+B addr           BB6   | s1: %1594:scc = s_cmp_lt_u32 %468:s[12], %149:s[50]
+J                BB6   | s_delay_alu salu_cycle_1
+B addr           BB6   | s1: %470:s[49] = s_cselect_b32 %467:s[49], -16, %1594:scc
+K                BB6   | s_waitcnt lgkmcnt(0)
+A desc           BB6   | s1: %473:s[25] = s_bitset0_b32 14, %1599:s[25]
+C addr,ctl       BB6   | s1: %476:s[49] = s_buffer_load_dword %474:s[24-27], %470:s[49] storage:buffer semantics:private,reorder
+K                BB6   | s_waitcnt lgkmcnt(0)
+E addr           BB6   | s1: %477:s[1],  s1: %1604:scc = s_lshr_b32 %476:s[49], 15
+J                BB6   | s_delay_alu salu_cycle_1
+E addr           BB6   | s1: %478:s[2],  s1: %1605:scc = s_add_u32 %477:s[1], -1
+G ctl            BB6   | s1: %0:scc = s_cmp_lg_i32 %1994:s[0], 0
+E addr           BB6   | v1: %479:v[1] = v_min_u32 %478:s[2], %447:v[9]
+H ctl            BB6   | s1: %0:s[5] = s_mov_b32 %1995:scc
+G                BB6   | s1: %480:s[1] = s_cselect_b32 0, %477:s[1], %1995:scc
+E addr,ctl       BB6   | s1: %482:s[49],  s1: %1608:scc = s_and_b32 %476:s[49], 0x7fff
+J                BB6   | s_delay_alu valu_dep_1 skip_1 salu_cycle_1
+E addr           BB6   | v1: %481:v[1] = v_cndmask_b32 %479:v[1], %447:v[9], %386:vcc
+G ctl            BB6   | s1: %1609:scc = s_cmpk_lg_i32 %482:s[49] imm:32767
+G ctl            BB6   | s2: %483:vcc = s_cselect_b64 -1, 0, %1609:scc
+G                BB6   | s_cbranch_scc0 block:BB9
+A desc           BB7   | s1: %494:s[67],  s1: %1620:scc = s_lshl_b32 (is24bit)%202:s[67], 5
+A desc           BB7   | s4: %495:s[24-27] = s_load_dwordx4 %16:s[8-9], 0x50, %494:s[67] storage:buffer semantics:private,reorder
+A desc           BB7   | s1: %1613:scc = s_cmp_eq_i32 %1243:s[60], 0x45495676
+A desc           BB7   | s1: %490:s[61] = s_bitset0_b32 31, %196:s[61]
+H desc           BB7   | s1: %0:s[0] = s_mov_b32 %1613:scc
+A desc           BB7   | s1: %1614:scc = s_cmpk_gt_u32 %191:s[62] imm:2043
+J                BB7   | s_delay_alu salu_cycle_1 next salu_cycle_1
+A desc           BB7   | s1: %489:s[0],  s1: %1615:scc = s_and_b32 %1997:s[0], %1614:scc
+H desc           BB7   | s1: %0:s[2] = s_mov_b32 %1615:scc
+B desc           BB7   | s1: %492:s[61],  s1: %1617:scc = s_addk_i32 %490:s[61] imm:2040
+B desc           BB7   | s1: %0:scc = s_cmp_lg_i32 %1998:s[2], 0
+J                BB7   | s_delay_alu salu_cycle_1
+B desc           BB7   | s1: %493:s[61] = s_cselect_b32 %492:s[61], -16, %1999:scc
+K                BB7   | s_waitcnt lgkmcnt(0)
+A desc           BB7   | s1: %496:s[25] = s_bitset0_b32 14, %1622:s[25]
+A desc           BB7   | s1: %499:s[61] = s_buffer_load_dword %497:s[24-27], %493:s[61] storage:buffer semantics:private,reorder
+E addr           BB7   | v1: %485:v[1] = v_lshl_add_u32 (is16bit)%482:s[49], 4, %481:v[1]
+A desc           BB7   | s1: %500:s[13],  s1: %1627:scc = s_and_b32 %1087:s[13], 0xffffffe0
+K                BB7   | s_waitcnt lgkmcnt(0)
+A desc           BB7   | s1: %501:s[61],  s1: %1628:scc = s_lshl_b32 %499:s[61], 5
+J                BB7   | s_delay_alu salu_cycle_1
+A desc           BB7   | s1: %502:s[13],  s1: %1629:scc = s_add_u32 %500:s[13], %501:s[61]
+H                BB9   | s1: %0:s[0] = s_mov_b32 %480:s[1]
+G ctl            BB10  | s2: %1631:s[6-7],  s1: %1630:scc = s_and_b64 %511:vcc, %0:exec
+G                BB10  | s_cbranch_scc0 block:BB12
+A desc           BB11  | s1: %535:s[0],  s1: %1643:scc = s_min_u32 0x1ffffe, %1090:s[16]
+J                BB11  | s_delay_alu salu_cycle_1 skip_2 salu_cycle_1
+A desc           BB11  | s1: %536:s[0],  s1: %1644:scc = s_lshl_b32 (is24bit)%535:s[0], 5
+A desc           BB11  | s4: %537:s[24-27] = s_load_dwordx4 %16:s[8-9], 0x50, %536:s[0] storage:buffer semantics:private,reorder
+A desc           BB11  | s1: %512:s[2],  s1: %1632:scc = s_and_b32 %508:s[13], -4
+A desc           BB11  | s1: %514:s[6],  s1: %1633:scc = s_add_u32 %512:s[2], 4
+A desc           BB11  | s1: %516:s[2],  s1: %1634:scc = s_add_u32 %512:s[2], 8
+K                BB11  | s_clause imm:2
+A desc           BB11  | s1: %513:s[13] = s_buffer_load_dword %24:s[20-23], %508:s[13] storage:buffer semantics:private,reorder
+A desc           BB11  | s1: %515:s[6] = s_buffer_load_dword %24:s[20-23], %514:s[6] storage:buffer semantics:private,reorder
+A desc           BB11  | s1: %517:s[2] = s_buffer_load_dword %24:s[20-23], %516:s[2] storage:buffer semantics:private,reorder
+K                BB11  | s_waitcnt lgkmcnt(0)
+A desc           BB11  | s1: %538:s[25] = s_bitset0_b32 14, %1646:s[25]
+A desc           BB11  | s1: %521:s[7] = s_mul_i32 %515:s[6], 0x9e3779b1
+A desc           BB11  | s1: %519:s[10] = s_mul_i32 %517:s[2], 0x85ebca77
+J                BB11  | s_delay_alu salu_cycle_1 next salu_cycle_1
+A desc           BB11  | s1: %522:s[7],  s1: %1635:scc = s_xor_b32 %521:s[7], %519:s[10]
+A desc           BB11  | s1: %523:s[11],  s1: %1636:scc = s_lshr_b32 %522:s[7], 15
+A desc           BB11  | s1: %525:s[12] = s_pack_hh_b32_b16 %515:s[6], 0
+A desc           BB11  | s1: %528:s[17] = s_mul_i32 %517:s[2], 0x846ca68b
+A desc           BB11  | s1: %524:s[7],  s1: %1637:scc = s_xor_b32 %522:s[7], %523:s[11]
+J                BB11  | s_delay_alu salu_cycle_1 next salu_cycle_1
+A desc           BB11  | s1: %541:s[7] = s_mul_i32 %524:s[7], 0x2c1b3c6d
+A desc           BB11  | s1: %543:s[7],  s1: %1650:scc = s_lshr_b32 %541:s[7], 10
+J                BB11  | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A desc           BB11  | s1: %544:s[7],  s1: %1651:scc = s_lshl_b32 (is24bit)%543:s[7], 4
+A desc           BB11  | s1: %526:s[12],  s1: %1639:scc = s_xor_b32 %515:s[6], %525:s[12]
+A desc           BB11  | s1: %530:s[12] = s_mul_i32 %526:s[12], 0x7feb352d
+J                BB11  | s_delay_alu salu_cycle_1 next salu_cycle_1
+A desc           BB11  | s1: %531:s[12],  s1: %1640:scc = s_add_u32 %530:s[12], %528:s[17]
+A desc           BB11  | s1: %532:s[18],  s1: %1641:scc = s_lshr_b32 %531:s[12], 15
+J                BB11  | s_delay_alu salu_cycle_1 next salu_cycle_1
+A desc           BB11  | s1: %533:s[12],  s1: %1642:scc = s_xor_b32 %531:s[12], %532:s[18]
+A desc           BB11  | s1: %551:s[12] = s_mul_i32 %533:s[12], 0xc2b2ae3d
+J                BB11  | s_delay_alu salu_cycle_1 next salu_cycle_1
+A desc           BB11  | s1: %552:s[12],  s1: %1661:scc = s_lshr_b32 %551:s[12], 10
+A desc           BB11  | s1: %553:s[12],  s1: %1662:scc = s_lshl_b32 (is24bit)%552:s[12], 4
+K                BB11  | s_clause imm:1
+A desc           BB11  | s4: %545:s[20-23] = s_buffer_load_dwordx4 %539:s[24-27], %544:s[7] storage:buffer semantics:private,reorder
+A desc           BB11  | s4: %554:s[24-27] = s_buffer_load_dwordx4 %539:s[24-27], %553:s[12] storage:buffer semantics:private,reorder
+A desc           BB11  | s1: %1674:scc = s_cmp_eq_i32 %513:s[13], 0x45495676
+J                BB11  | s_delay_alu salu_cycle_1 skip_2 salu_cycle_1
+H desc           BB11  | s1: %0:s[19] = s_mov_b32 %1674:scc
+K                BB11  | s_waitcnt lgkmcnt(0)
+A desc           BB11  | s1: %1656:scc = s_cmp_eq_i32 %1652:s[20], %515:s[6]
+H desc           BB11  | s1: %0:s[20] = s_mov_b32 %1656:scc
+A desc           BB11  | s1: %1657:scc = s_cmp_eq_i32 %1653:s[21], %517:s[2]
+J                BB11  | s_delay_alu salu_cycle_1 skip_4 salu_cycle_1
+A desc           BB11  | s1: %1658:s[20],  s1: %548:scc = s_and_b32 %1657:scc, %2002:s[20]
+A desc           BB11  | s1: %1667:scc = s_cmp_eq_i32 %1663:s[24], %515:s[6]
+A desc           BB11  | s1: %549:s[22] = s_mul_i32 %1654:s[22], %1658:s[20]
+H desc           BB11  | s1: %0:s[21] = s_mov_b32 %1667:scc
+A desc           BB11  | s1: %1668:scc = s_cmp_eq_i32 %1664:s[25], %517:s[2]
+A desc           BB11  | s1: %1669:s[21],  s1: %557:scc = s_and_b32 %1668:scc, %2003:s[21]
+J                BB11  | s_delay_alu salu_cycle_1 next salu_cycle_1
+A desc           BB11  | s1: %558:s[26] = s_mul_i32 %1665:s[26], %1669:s[21]
+A desc           BB11  | s1: %559:s[22],  s1: %1672:scc = s_or_b32 %549:s[22], %558:s[26]
+J                BB11  | s_delay_alu salu_cycle_1 next salu_cycle_1
+A desc           BB11  | s1: %560:s[22],  s1: %1673:scc = s_and_b32 %559:s[22], 0xfffff
+A desc           BB11  | s1: %562:s[22] = s_mul_i32 %560:s[22], %2001:s[19]
+J                BB11  | s_delay_alu salu_cycle_1 next salu_cycle_1
+A desc           BB11  | s1: %563:s[22],  s1: %1677:scc = s_min_u32 %562:s[22], %1090:s[16]
+A desc           BB11  | s1: (nuw)%564:s[22],  s1: (nuw)%1678:scc = s_lshl_b32 (is24bit)%563:s[22], 5
+A desc           BB11  | s4: %565:s[20-23] = s_load_dwordx4 %16:s[8-9], 64, %564:s[22] storage:buffer semantics:private,reorder
+K                BB11  | s_waitcnt lgkmcnt(0)
+D                BB11  | v1: %566:v[1] = buffer_load_format_x %565:s[20-23], %510:v[1], 0 idxen
+G                BB11  | s_branch block:BB13
+H                BB12  | s1: %0:s[1] = s_mov_b32 %507:s[0]
+H                BB12  | v1: %0:v[1] = v_mov_b32 -1
+H ctl            BB13  | s1: %0:s[0] = s_mov_b32 %2000:s[5]
+G                BB13  | s_branch block:BB15
+H ctl            BB14  | s1: %0:s[1] = s_mov_b32 0
+H ctl            BB14  | v1: %0:v[1] = v_mov_b32 -1
+C addr           BB15  | s1: %572:s[93] = s_buffer_load_dword %385:s[36-39], %111:s[93] storage:buffer semantics:private,reorder
+K                BB15  | s_waitcnt vmcnt(0)
+J                BB15  | s_delay_alu valu_dep_1
+G ctl            BB15  | s2: %0:exec = v_cmpx_ge_i32 -1, %570:v[1]
+G                BB15  | s_cbranch_execz block:BB19
+K                BB16  | s_waitcnt lgkmcnt(0)
+E addr           BB16  | s1: %576:s[2],  s1: %1684:scc = s_and_b32 %572:s[93], 0x1ffff
+J                BB16  | s_delay_alu salu_cycle_1 next valu_dep_1
+E addr           BB16  | v1: (precise)%577:v[1] = v_cvt_f32_u32 %576:s[2]
+E addr           BB16  | v1: (precise)%578:v[1] = v_rcp_f32 %577:v[1]
+K                BB16  | s_waitcnt_depctr va_vdst(0)
+E addr           BB16  | v1: (precise)%579:v[1] = v_mul_f32 0x4f7ffffe, %578:v[1]
+J                BB16  | s_delay_alu valu_dep_1 next valu_dep_1
+E addr           BB16  | v1: (precise)%1685:v[1] = v_cvt_u32_f32 %579:v[1]
+F                BB16  | s1: %0:s[5] = v_readfirstlane_b32 %0:v[1]
+G                BB16  | s1: %581:s[6] = s_mul_i32 (is24bit)%576:s[2], %580:s[5]
+J                BB16  | s_delay_alu salu_cycle_1 next salu_cycle_1
+G                BB16  | s1: %582:s[6],  s1: %1686:scc = s_sub_i32 0, %581:s[6]
+G                BB16  | s1: %583:s[6] = s_mul_hi_u32 %580:s[5], %582:s[6]
+J                BB16  | s_delay_alu salu_cycle_1 next salu_cycle_1
+G                BB16  | s1: %584:s[5],  s1: %1687:scc = s_add_u32 %580:s[5], %583:s[6]
+F                BB16  | v1: %585:v[3] = v_mul_hi_u32 %447:v[9], %584:s[5]
+J                BB16  | s_delay_alu valu_dep_1 next valu_dep_1
+F                BB16  | v1: %586:v[4] = v_mul_lo_u32 %585:v[3], %576:s[2]
+F                BB16  | v1: %587:v[9] = v_sub_u32 %447:v[9], %586:v[4]
+J                BB16  | s_delay_alu valu_dep_1 next valu_dep_1
+F                BB16  | v1: %1688:v[5],  s2: %1689:vcc = v_subrev_co_u32_e64 %576:s[2], %587:v[9]
+F                BB16  | v1: %593:v[3],  s2: %1934:s[6-7] = v_subbrev_co_u32 -1, %585:v[3], %1689:vcc
+F                BB16  | v1: %594:v[5] = v_cndmask_b32 %1688:v[5], %587:v[9], %1689:vcc
+J                BB16  | s_delay_alu valu_dep_1 next valu_dep_1
+F                BB16  | v1: %1694:v[7],  s2: %1695:vcc = v_subrev_co_u32_e64 %576:s[2], %594:v[5]
+F                BB16  | v1: %600:v[3],  s2: %1935:s[6-7] = v_subbrev_co_u32 -1, %593:v[3], %1695:vcc
+F                BB16  | v1: %601:v[7] = v_cndmask_b32 %1694:v[7], %594:v[5], %1695:vcc
+G ctl            BB19  | s2: %0:exec,  s1: %1936:scc = s_andn2_b64 -1, %0:exec
+A addr           BB19  | v1: %602:v[7] = v_cvt_u32_u16 %570:v[1]
+A addr           BB19  | v1: %603:v[3] = v_lshrrev_b32 16, %570:v[1]
+G ctl            BB21  | s2: %0:exec = s_mov_b64 -1
+J                BB21  | s_delay_alu valu_dep_2 next valu_dep_1
+A addr           BB21  | v1: %612:v[7] = v_lshlrev_b32 4, %604:v[7]
+B addr           BB21  | v1: %614:v[1] = v_add3_u32 %108:s[29], 12, %612:v[7]
+B addr           BB21  | v1: %616:v[7] = v_add_u32 19, %612:v[7]
+J                BB21  | s_delay_alu valu_dep_1 skip_1 valu_dep_1
+B addr           BB21  | s2: %617:vcc = v_cmp_gt_u32 %78:s[30], %616:v[7]
+B addr           BB21  | v1: %618:v[1] = v_cndmask_b32 -16, %614:v[1], %617:vcc
+A addr           BB21  | v1: %619:v[1] = v_and_b32 -4, %618:v[1]
+K                BB21  | s_clause imm:1
+D addr,ctl       BB21  | v1: %620:v[4] = buffer_load_dword %113:s[44-47], %619:v[1], 0 offen storage:buffer semantics:private,reorder
+D addr           BB21  | v1: %622:v[1] = buffer_load_dword %113:s[44-47], %619:v[1], 0 offset:4 offen storage:buffer semantics:private,reorder
+B addr           BB21  | s1: %606:s[2],  s1: %1700:scc = s_add_u32 %108:s[29], 4
+B addr           BB21  | s1: %1701:scc = s_cmp_lt_u32 7, %78:s[30]
+J                BB21  | s_delay_alu salu_cycle_1 skip_3 salu_cycle_1
+B addr           BB21  | s1: %608:s[2] = s_cselect_b32 %606:s[2], -16, %1701:scc
+C addr           BB21  | s1: %610:s[2] = s_buffer_load_dword %385:s[36-39], %608:s[2] storage:buffer semantics:private,reorder
+K                BB21  | s_waitcnt lgkmcnt(0)
+A addr           BB21  | s1: %624:s[93],  s1: %1706:scc = s_lshl_b32 %572:s[93], 4
+A addr           BB21  | s1: %625:s[93],  s1: %1707:scc = s_and_b32 %624:s[93], 0x1ffff0
+J                BB21  | s_delay_alu salu_cycle_1 next salu_cycle_1
+A addr           BB21  | s1: %626:s[93],  s1: %1708:scc = s_or_b32 %625:s[93], 12
+A addr           BB21  | s1: %628:s[2],  s1: %1710:scc = s_lshl2_add_u32 %610:s[2], %626:s[93]
+G ctl            BB21  | s1: %0:scc = s_cmp_lg_i32 %2004:s[0], 0
+K                BB21  | s_waitcnt vmcnt(1)
+A addr           BB21  | v1: %630:v[5] = v_lshlrev_b32 2, %620:v[4]
+A addr           BB21  | v1: %634:v[7] = v_lshlrev_b32 1, %620:v[4]
+G ctl            BB21  | v1: %641:v[8] = v_and_b32 0x7f, %620:v[4]
+G ctl            BB21  | v1: %642:v[4] = v_bfe_u32 %620:v[4], 7, 7
+K                BB21  | s_waitcnt vmcnt(0)
+A addr           BB21  | v1: %636:v[9] = v_lshrrev_b32 16, %622:v[1]
+A addr           BB21  | v1: %631:v[5] = v_and_b32 0x10000, %630:v[5]
+J                BB21  | s_delay_alu valu_dep_4 skip_3 valu_dep_1
+G ctl            BB21  | v1: %643:v[8] = v_add_u32 1, %641:v[8]
+G ctl            BB21  | v1: %644:v[4] = v_add_u32 1, %642:v[4]
+A addr           BB21  | v1: %637:v[9] = v_and_or_b32 0x10000, %634:v[7], %636:v[9]
+A addr           BB21  | v1: %633:v[5] = v_and_or_b32 0xffff, %622:v[1], %631:v[5]
+A addr           BB21  | v1: %639:v[5] = v_lshl_add_u32 (is24bit)%633:v[5], 1, %628:s[2]
+G                BB21  | s_cbranch_scc1 block:BB23
+F                BB22  | v1: %645:v[2] = v_mul_lo_u32 %643:v[8], %445:v[2]
+F                BB22  | v1: %646:v[10] = v_mul_lo_u32 %643:v[8], %446:v[6]
+G ctl            BB22  | s1: %647:s[105],  s1: %1714:scc = s_lshl_b32 1, %382:s[105]
+F                BB22  | v1: %652:v[6] = v_mul_lo_u32 %644:v[4], %446:v[6]
+G ctl            BB22  | s1: %648:s[105],  s1: %1715:scc = s_add_u32 %444:s[4], %647:s[105]
+F                BB22  | v1: %651:v[2] = v_sub_u32 %105:v[0], %645:v[2]
+G ctl            BB22  | s1: %649:s[1],  s1: %1716:scc = s_min_u32 %569:s[1], %648:s[105]
+J                BB22  | s_delay_alu salu_cycle_1
+G ctl            BB22  | s1: %650:s[1],  s1: %1717:scc = s_sub_i32 %649:s[1], %444:s[4]
+F                BB22  | v1: %655:v[6] = v_sub_u32 %105:v[0], %652:v[6]
+G ctl            BB22  | v1: %653:v[8] = v_mul_lo_u32 %650:s[1], %643:v[8]
+G ctl            BB22  | v1: %654:v[4] = v_mul_lo_u32 %650:s[1], %644:v[4]
+G                BB22  | s_branch block:BB24
+H addr           BB23  | v1: %0:v[2] = v_mov_b32 %105:v[0]
+H addr           BB23  | v1: %0:v[6] = v_mov_b32 %105:v[0]
+H                BB23  | v1: %0:v[10] = v_mov_b32 0
+G ctl            BB24  | s1: %661:s[0] = v_readfirstlane_b32 %659:v[8]
+G ctl            BB24  | s1: %662:s[1] = v_readfirstlane_b32 %657:v[4]
+G ctl            BB24  | s2: %0:exec = v_cmpx_lt_u32 %105:v[0], %659:v[8]
+G                BB24  | s_cbranch_execz block:BB28
+A desc           BB25  | s1: %760:s[41],  s1: %1760:scc = s_lshl_b32 (is24bit)%251:s[41], 5
+A desc           BB25  | s1: %1718:scc = s_cmp_lt_u32 %1088:s[14], 0x400000
+J                BB25  | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+H desc           BB25  | s1: %0:s[2] = s_mov_b32 %1718:scc
+A desc           BB25  | s1: %668:s[15],  s1: %1720:scc = s_bfe_u32 %1089:s[15], 0x80000
+A desc           BB25  | s1: %669:s[15],  s1: %1721:scc = s_sub_i32 %668:s[15], %2006:s[2]
+A addr,desc      BB25  | s1: %670:s[14],  s1: %1722:scc = s_add_u32 %1088:s[14], 0xffc00000
+J                BB25  | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+A desc           BB25  | s1: %671:s[10],  s1: %1723:scc = s_lshr_b32 %670:s[14], 31
+A desc           BB25  | s1: %672:s[15],  s1: %1724:scc = s_lshl_b32 %669:s[15], 1
+A desc           BB25  | s1: %673:s[15],  s1: %1725:scc = s_or_b32 %672:s[15], %671:s[10]
+J                BB25  | s_delay_alu salu_cycle_1 next salu_cycle_1
+A desc           BB25  | s1: %674:s[15],  s1: %1726:scc = s_min_u32 %673:s[15], 63
+A desc           BB25  | s1: %675:s[15],  s1: %1727:scc = s_add_u32 %674:s[15], 0x1fff7d
+J                BB25  | s_delay_alu salu_cycle_1 next salu_cycle_1
+A desc           BB25  | s1: %676:s[15],  s1: %1728:scc = s_min_u32 %675:s[15], %1090:s[16]
+A desc           BB25  | s1: %677:s[15],  s1: %1729:scc = s_lshl_b32 (is24bit)%676:s[15], 5
+A desc           BB25  | s1: %771:s[76],  s1: %1767:scc = s_lshl_b32 (is24bit)%295:s[76], 5
+A desc           BB25  | s1: %817:s[91],  s1: %1777:scc = s_lshl_b32 (is24bit)%334:s[91], 5
+A desc           BB25  | s1: %827:s[100],  s1: %1787:scc = s_lshl_b32 (is24bit)%378:s[100], 5
+K                BB25  | s_clause imm:4
+A desc           BB25  | s4: %761:s[4-7] = s_load_dwordx4 %16:s[8-9], 0x50, %760:s[41] storage:buffer semantics:private,reorder
+A desc           BB25  | s4: %678:s[16-19] = s_load_dwordx4 %16:s[8-9], 0x50, %677:s[15] storage:buffer semantics:private,reorder
+A desc           BB25  | s4: %772:s[20-23] = s_load_dwordx4 %16:s[8-9], 0x50, %771:s[76] storage:buffer semantics:private,reorder
+A desc           BB25  | s4: %818:s[24-27] = s_load_dwordx4 %16:s[8-9], 0x50, %817:s[91] storage:buffer semantics:private,reorder
+A desc           BB25  | s4: %828:s[8-11] = s_load_dwordx4 %16:s[8-9], 0x50, %827:s[100] storage:buffer semantics:private,reorder
+A addr           BB25  | v1: %665:v[5] = v_lshl_add_u32 %660:v[2], 1, %639:v[5]
+J                BB25  | s_delay_alu valu_dep_1 next valu_dep_1
+A addr           BB25  | v1: %704:v[5] = v_and_b32 0x7ffffffc, %665:v[5]
+B addr           BB25  | v1: %705:v[7] = v_add_u32 %108:s[29], %704:v[5]
+B addr           BB25  | v1: %706:v[5] = v_add_u32 3, %704:v[5]
+J                BB25  | s_delay_alu valu_dep_1 skip_1 valu_dep_1
+B addr           BB25  | s2: %707:vcc = v_cmp_gt_u32 %78:s[30], %706:v[5]
+B addr           BB25  | v1: %708:v[7] = v_cndmask_b32 -16, %705:v[7], %707:vcc
+A addr           BB25  | v1: %709:v[7] = v_and_b32 -4, %708:v[7]
+D addr           BB25  | v1: %710:v[7] = buffer_load_dword %113:s[44-47], %709:v[7], 0 offen storage:buffer semantics:private,reorder
+A addr           BB25  | v1: %754:v[3] = v_lshlrev_b32 2, %605:v[3]
+A addr           BB25  | s1: %0:s[12] = s_brev_b32 -2
+J                BB25  | s_delay_alu salu_cycle_1 skip_3 valu_dep_1
+A addr           BB25  | s1: %755:s[77],  s1: %1758:scc = s_and_b32 %245:s[77], %1925:s[12]
+J                BB25  | s_delay_alu valu_dep_1 salu_cycle_1
+B addr           BB25  | v1: %756:v[8] = v_add_u32 %755:s[77], %754:v[3]
+B addr           BB25  | v1: %757:v[3] = v_add_u32 3, %754:v[3]
+B addr           BB25  | s2: %758:vcc = v_cmp_gt_u32 %240:s[78], %757:v[3]
+B addr           BB25  | v1: %759:v[8] = v_cndmask_b32 -16, %756:v[8], %758:vcc
+J                BB25  | s_delay_alu valu_dep_1
+A addr           BB25  | v1: %762:v[8] = v_and_b32 -4, %759:v[8]
+K                BB25  | s_waitcnt lgkmcnt(0)
+D addr           BB25  | v1: %763:v[8] = buffer_load_dword %761:s[4-7], %762:v[8], 0 offen storage:buffer semantics:private,reorder
+E addr           BB25  | s1: %682:s[14],  s1: %1735:scc = s_and_b32 0x7ffffffc, %670:s[14]
+H desc           BB25  | s2: %0:s[4-5] = s_mov_b64 %0:s[16-17]
+H desc           BB25  | s2: %0:s[6-7] = s_mov_b64 %0:s[18-19]
+A desc           BB25  | s1: %679:s[5] = s_bitset0_b32 14, %1731:s[5]
+K                BB25  | s_clause imm:7
+C addr           BB25  | s1: %683:s[13] = s_buffer_load_dword %680:s[4-7], %682:s[14] storage:buffer semantics:private,reorder
+C                BB25  | s1: %685:s[15] = s_buffer_load_dword %680:s[4-7], 0x60, %682:s[14] storage:buffer semantics:private,reorder
+C                BB25  | s1: %688:s[28] = s_buffer_load_dword %680:s[4-7], 0x64, %682:s[14] storage:buffer semantics:private,reorder
+C                BB25  | s1: %691:s[31] = s_buffer_load_dword %680:s[4-7], 0x68, %682:s[14] storage:buffer semantics:private,reorder
+C                BB25  | s1: %694:s[32] = s_buffer_load_dword %680:s[4-7], 0x6c, %682:s[14] storage:buffer semantics:private,reorder
+C                BB25  | s1: %697:s[33] = s_buffer_load_dword %680:s[4-7], 0x70, %682:s[14] storage:buffer semantics:private,reorder
+C                BB25  | s1: %700:s[34] = s_buffer_load_dword %680:s[4-7], 0x74, %682:s[14] storage:buffer semantics:private,reorder
+C                BB25  | s1: %703:s[35] = s_buffer_load_dword %680:s[4-7], 0x78, %682:s[14] storage:buffer semantics:private,reorder
+A addr           BB25  | s1: %766:s[81],  s1: %1765:scc = s_and_b32 %289:s[81], %1925:s[12]
+A addr           BB25  | s1: %812:s[53],  s1: %1775:scc = s_and_b32 %328:s[53], %1925:s[12]
+E addr           BB25  | v1: %711:v[1] = v_add_u32 %622:v[1], %660:v[2]
+J                BB25  | s_delay_alu valu_dep_1 skip_2 salu_cycle_1
+E addr           BB25  | s2: %714:vcc = v_cmp_class_f16 0x7c01, %711:v[1]
+K                BB25  | s_waitcnt lgkmcnt(0)
+E addr           BB25  | s1: %716:s[36],  s1: %1745:scc = s_lshr_b32 %683:s[13], 3
+E addr           BB25  | s1: %718:s[36],  s1: %1746:scc = s_and_b32 %716:s[36], 60
+E addr           BB25  | s1: %720:s[13],  s1: %1747:scc = s_lshr_b32 %683:s[13], 7
+J                BB25  | s_delay_alu salu_cycle_1 skip_4 valu_dep_1
+E addr           BB25  | s1: %722:s[13],  s1: %1748:scc = s_and_b32 %720:s[13], 0x1fffffc
+K                BB25  | s_waitcnt vmcnt(1)
+E addr           BB25  | v1: %712:v[11] = v_lshrrev_b32 16, %710:v[7]
+E addr           BB25  | v1: %713:v[7] = v_cvt_u32_u16 %710:v[7]
+K                BB25  | s_waitcnt_depctr va_vcc(0)
+E addr           BB25  | v1: %715:v[7] = v_cndmask_b32 %713:v[7], %712:v[11], %714:vcc
+J                BB25  | s_delay_alu valu_dep_1 next valu_dep_1
+E addr           BB25  | v1: %723:v[7] = v_mad_u32_u24 (is16bit)%718:s[36], (is16bit)%715:v[7], %722:s[13]
+E addr           BB25  | v1: %724:v[12] = v_add_u32 %682:s[14], %723:v[7]
+E addr           BB25  | v1: %727:v[7] = v_add3_u32 %723:v[7], %682:s[14], 4
+K                BB25  | s_clause imm:1
+D                BB25  | v1: %725:v[12] = buffer_load_dword %678:s[16-19], %724:v[12], 0 offen storage:buffer semantics:private,reorder
+D                BB25  | v1: %728:v[7] = buffer_load_dword %678:s[16-19], %727:v[7], 0 offen storage:buffer semantics:private,reorder
+K                BB25  | s_waitcnt vmcnt(2)
+A addr           BB25  | v1: %764:v[13] = v_cvt_u32_u16 %763:v[8]
+J                BB25  | s_delay_alu valu_dep_1 next valu_dep_1
+A addr           BB25  | v1: %765:v[13] = v_lshlrev_b32 6, (is16bit)%764:v[13]
+B addr           BB25  | v1: %784:v[20] = v_add_u32 31, %765:v[13]
+B addr           BB25  | v1: %767:v[14] = v_add_u32 %766:s[81], %765:v[13]
+B addr           BB25  | v1: %768:v[15] = v_add_u32 15, %765:v[13]
+B addr           BB25  | v1: %783:v[19] = v_add3_u32 %766:s[81], 16, %765:v[13]
+J                BB25  | s_delay_alu valu_dep_2 skip_2 valu_dep_2
+B addr           BB25  | s2: %769:vcc = v_cmp_gt_u32 %284:s[82], %768:v[15]
+B addr           BB25  | v1: %770:v[14] = v_cndmask_b32 -16, %767:v[14], %769:vcc
+B addr           BB25  | s2: %785:vcc = v_cmp_gt_u32 %284:s[82], %784:v[20]
+A addr           BB25  | v1: %773:v[14] = v_and_b32 -4, %770:v[14]
+B addr           BB25  | v1: %796:v[24] = v_add3_u32 %766:s[81], 32, %765:v[13]
+B addr           BB25  | v1: %798:v[13] = v_add_u32 47, %765:v[13]
+B addr           BB25  | v1: %786:v[19] = v_cndmask_b32 -16, %783:v[19], %785:vcc
+J                BB25  | s_delay_alu valu_dep_2 skip_2 valu_dep_1
+B addr           BB25  | s2: %799:vcc = v_cmp_gt_u32 %284:s[82], %798:v[13]
+A addr           BB25  | v1: %787:v[19] = v_and_b32 -4, %786:v[19]
+B addr           BB25  | v1: %800:v[24] = v_cndmask_b32 -16, %796:v[24], %799:vcc
+A addr           BB25  | v1: %801:v[24] = v_and_b32 -4, %800:v[24]
+K                BB25  | s_clause imm:11
+D                BB25  | v1: %774:v[16] = buffer_load_dword %772:s[20-23], %773:v[14], 0 offen storage:buffer semantics:private,reorder
+D                BB25  | v1: %776:v[17] = buffer_load_dword %772:s[20-23], %773:v[14], 0 offset:4 offen storage:buffer semantics:private,reorder
+D                BB25  | v1: %778:v[18] = buffer_load_dword %772:s[20-23], %773:v[14], 0 offset:8 offen storage:buffer semantics:private,reorder
+D                BB25  | v1: %780:v[14] = buffer_load_dword %772:s[20-23], %773:v[14], 0 offset:12 offen storage:buffer semantics:private,reorder
+D                BB25  | v1: %788:v[21] = buffer_load_dword %772:s[20-23], %787:v[19], 0 offen storage:buffer semantics:private,reorder
+D                BB25  | v1: %790:v[22] = buffer_load_dword %772:s[20-23], %787:v[19], 0 offset:4 offen storage:buffer semantics:private,reorder
+D                BB25  | v1: %792:v[23] = buffer_load_dword %772:s[20-23], %787:v[19], 0 offset:8 offen storage:buffer semantics:private,reorder
+D                BB25  | v1: %794:v[19] = buffer_load_dword %772:s[20-23], %787:v[19], 0 offset:12 offen storage:buffer semantics:private,reorder
+D                BB25  | v1: %802:v[25] = buffer_load_dword %772:s[20-23], %801:v[24], 0 offen storage:buffer semantics:private,reorder
+D                BB25  | v1: %804:v[26] = buffer_load_dword %772:s[20-23], %801:v[24], 0 offset:4 offen storage:buffer semantics:private,reorder
+D                BB25  | v1: %806:v[27] = buffer_load_dword %772:s[20-23], %801:v[24], 0 offset:8 offen storage:buffer semantics:private,reorder
+D                BB25  | v1: %808:v[24] = buffer_load_dword %772:s[20-23], %801:v[24], 0 offset:12 offen storage:buffer semantics:private,reorder
+A addr           BB25  | v1: %810:v[28] = v_bfe_u32 %763:v[8], 5, 11
+J                BB25  | s_delay_alu valu_dep_1 next valu_dep_1
+A addr           BB25  | v1: %811:v[28] = v_lshlrev_b32 2, (is16bit)%810:v[28]
+B addr           BB25  | v1: %813:v[29] = v_add_u32 %812:s[53], %811:v[28]
+B addr           BB25  | v1: %814:v[28] = v_add_u32 3, %811:v[28]
+J                BB25  | s_delay_alu valu_dep_1 skip_1 valu_dep_1
+B addr           BB25  | s2: %815:vcc = v_cmp_gt_u32 %323:s[54], %814:v[28]
+B addr           BB25  | v1: %816:v[29] = v_cndmask_b32 -16, %813:v[29], %815:vcc
+A addr           BB25  | v1: %819:v[29] = v_and_b32 -4, %816:v[29]
+D                BB25  | v1: %820:v[29] = buffer_load_dword %818:s[24-27], %819:v[29], 0 offen storage:buffer semantics:private,reorder
+A addr           BB25  | s1: %822:s[85],  s1: %1782:scc = s_and_b32 %372:s[85], %1925:s[12]
+A desc           BB25  | s1: %829:s[9] = s_bitset0_b32 14, %1789:s[9]
+B addr           BB25  | s1: %824:s[37],  s1: %1783:scc = s_add_u32 %822:s[85], 0xd0
+B addr           BB25  | s1: %1784:scc = s_cmpk_gt_u32 %367:s[86] imm:211
+J                BB25  | s_delay_alu salu_cycle_1 next salu_cycle_1
+B addr           BB25  | s1: %826:s[37] = s_cselect_b32 %824:s[37], -16, %1784:scc
+A addr           BB25  | s1: %831:s[38],  s1: %1793:scc = s_and_b32 %826:s[37], -4
+J                BB25  | s_delay_alu salu_cycle_1 skip_3 salu_cycle_1
+A addr           BB25  | s1: %833:s[39],  s1: %1794:scc = s_add_u32 %831:s[38], 4
+A addr           BB25  | s1: %835:s[40],  s1: %1795:scc = s_add_u32 %831:s[38], 8
+A addr           BB25  | s1: %837:s[38],  s1: %1796:scc = s_add_u32 %831:s[38], 12
+G                BB25  | s1: %1797:scc = s_cmpk_gt_u32 %367:s[86] imm:215
+H                BB25  | s1: %0:s[41] = s_mov_b32 %1797:scc
+G                BB25  | s1: %1800:scc = s_cmpk_gt_u32 %367:s[86] imm:219
+J                BB25  | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+H                BB25  | s1: %0:s[42] = s_mov_b32 %1800:scc
+G                BB25  | s1: %1803:scc = s_cmpk_gt_u32 %367:s[86] imm:223
+H                BB25  | s1: %0:s[43] = s_mov_b32 %1803:scc
+B addr           BB25  | s1: %850:s[48],  s1: %1806:scc = s_add_u32 %822:s[85], 0x160
+B addr           BB25  | s1: %1807:scc = s_cmpk_gt_u32 %367:s[86] imm:355
+J                BB25  | s_delay_alu salu_cycle_1 next salu_cycle_1
+B addr           BB25  | s1: %852:s[48] = s_cselect_b32 %850:s[48], -16, %1807:scc
+A addr           BB25  | s1: %853:s[49],  s1: %1810:scc = s_and_b32 %852:s[48], -4
+J                BB25  | s_delay_alu salu_cycle_1
+A addr           BB25  | s1: %855:s[50],  s1: %1811:scc = s_add_u32 %853:s[49], 4
+A addr           BB25  | s1: %857:s[51],  s1: %1812:scc = s_add_u32 %853:s[49], 8
+A addr           BB25  | s1: %859:s[49],  s1: %1813:scc = s_add_u32 %853:s[49], 12
+K                BB25  | s_clause imm:7
+C                BB25  | s1: %832:s[37] = s_buffer_load_dword %830:s[8-11], %826:s[37] storage:buffer semantics:private,reorder
+C                BB25  | s1: %834:s[39] = s_buffer_load_dword %830:s[8-11], %833:s[39] storage:buffer semantics:private,reorder
+C                BB25  | s1: %836:s[40] = s_buffer_load_dword %830:s[8-11], %835:s[40] storage:buffer semantics:private,reorder
+C                BB25  | s1: %838:s[38] = s_buffer_load_dword %830:s[8-11], %837:s[38] storage:buffer semantics:private,reorder
+C                BB25  | s1: %854:s[48] = s_buffer_load_dword %830:s[8-11], %852:s[48] storage:buffer semantics:private,reorder
+C                BB25  | s1: %856:s[50] = s_buffer_load_dword %830:s[8-11], %855:s[50] storage:buffer semantics:private,reorder
+C                BB25  | s1: %858:s[51] = s_buffer_load_dword %830:s[8-11], %857:s[51] storage:buffer semantics:private,reorder
+C                BB25  | s1: %860:s[49] = s_buffer_load_dword %830:s[8-11], %859:s[49] storage:buffer semantics:private,reorder
+G                BB25  | s1: %1814:scc = s_cmpk_gt_u32 %367:s[86] imm:359
+J                BB25  | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+H                BB25  | s1: %0:s[52] = s_mov_b32 %1814:scc
+G                BB25  | s1: %1817:scc = s_cmpk_gt_u32 %367:s[86] imm:363
+H                BB25  | s1: %0:s[53] = s_mov_b32 %1817:scc
+G                BB25  | s1: %1820:scc = s_cmpk_gt_u32 %367:s[86] imm:367
+J                BB25  | s_delay_alu salu_cycle_1 skip_2 salu_cycle_1
+H                BB25  | s1: %0:s[54] = s_mov_b32 %1820:scc
+B addr           BB25  | s1: %872:s[55],  s1: %1823:scc = s_add_u32 %822:s[85], 0x170
+B addr           BB25  | s1: %1824:scc = s_cmpk_gt_u32 %367:s[86] imm:371
+B addr           BB25  | s1: %874:s[55] = s_cselect_b32 %872:s[55], -16, %1824:scc
+J                BB25  | s_delay_alu salu_cycle_1 next salu_cycle_1
+A addr           BB25  | s1: %875:s[56],  s1: %1827:scc = s_and_b32 %874:s[55], -4
+A addr           BB25  | s1: %877:s[57],  s1: %1828:scc = s_add_u32 %875:s[56], 4
+A addr           BB25  | s1: %879:s[58],  s1: %1829:scc = s_add_u32 %875:s[56], 8
+A addr           BB25  | s1: %881:s[56],  s1: %1830:scc = s_add_u32 %875:s[56], 12
+G                BB25  | s1: %1831:scc = s_cmpk_gt_u32 %367:s[86] imm:375
+J                BB25  | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+H                BB25  | s1: %0:s[59] = s_mov_b32 %1831:scc
+G                BB25  | s1: %1834:scc = s_cmpk_gt_u32 %367:s[86] imm:379
+H                BB25  | s1: %0:s[60] = s_mov_b32 %1834:scc
+G                BB25  | s1: %1837:scc = s_cmpk_gt_u32 %367:s[86] imm:383
+J                BB25  | s_delay_alu salu_cycle_1 skip_2 salu_cycle_1
+H                BB25  | s1: %0:s[61] = s_mov_b32 %1837:scc
+B addr           BB25  | s1: %894:s[62],  s1: %1840:scc = s_add_u32 %822:s[85], 0x180
+B addr           BB25  | s1: %1841:scc = s_cmpk_gt_u32 %367:s[86] imm:387
+B addr           BB25  | s1: %896:s[62] = s_cselect_b32 %894:s[62], -16, %1841:scc
+J                BB25  | s_delay_alu salu_cycle_1 next salu_cycle_1
+A addr           BB25  | s1: %897:s[63],  s1: %1844:scc = s_and_b32 %896:s[62], -4
+A addr           BB25  | s1: %899:s[64],  s1: %1845:scc = s_add_u32 %897:s[63], 4
+A addr           BB25  | s1: %901:s[65],  s1: %1846:scc = s_add_u32 %897:s[63], 8
+A addr           BB25  | s1: %903:s[63],  s1: %1847:scc = s_add_u32 %897:s[63], 12
+K                BB25  | s_clause imm:7
+C                BB25  | s1: %876:s[55] = s_buffer_load_dword %830:s[8-11], %874:s[55] storage:buffer semantics:private,reorder
+C                BB25  | s1: %878:s[57] = s_buffer_load_dword %830:s[8-11], %877:s[57] storage:buffer semantics:private,reorder
+C                BB25  | s1: %880:s[58] = s_buffer_load_dword %830:s[8-11], %879:s[58] storage:buffer semantics:private,reorder
+C                BB25  | s1: %882:s[56] = s_buffer_load_dword %830:s[8-11], %881:s[56] storage:buffer semantics:private,reorder
+C                BB25  | s1: %898:s[62] = s_buffer_load_dword %830:s[8-11], %896:s[62] storage:buffer semantics:private,reorder
+C                BB25  | s1: %900:s[64] = s_buffer_load_dword %830:s[8-11], %899:s[64] storage:buffer semantics:private,reorder
+C                BB25  | s1: %902:s[65] = s_buffer_load_dword %830:s[8-11], %901:s[65] storage:buffer semantics:private,reorder
+C                BB25  | s1: %904:s[63] = s_buffer_load_dword %830:s[8-11], %903:s[63] storage:buffer semantics:private,reorder
+G                BB25  | s1: %1848:scc = s_cmpk_gt_u32 %367:s[86] imm:391
+J                BB25  | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+H                BB25  | s1: %0:s[66] = s_mov_b32 %1848:scc
+G                BB25  | s1: %1851:scc = s_cmpk_gt_u32 %367:s[86] imm:395
+H                BB25  | s1: %0:s[67] = s_mov_b32 %1851:scc
+G                BB25  | s1: %1854:scc = s_cmpk_gt_u32 %367:s[86] imm:399
+J                BB25  | s_delay_alu salu_cycle_1 skip_2 salu_cycle_1
+H                BB25  | s1: %0:s[68] = s_mov_b32 %1854:scc
+B addr           BB25  | s1: %916:s[85],  s1: %1857:scc = s_addk_i32 %822:s[85] imm:400
+B addr           BB25  | s1: %1858:scc = s_cmpk_gt_u32 %367:s[86] imm:403
+B addr           BB25  | s1: %918:s[85] = s_cselect_b32 %916:s[85], -16, %1858:scc
+J                BB25  | s_delay_alu salu_cycle_1 next salu_cycle_1
+A addr           BB25  | s1: %919:s[69],  s1: %1861:scc = s_and_b32 %918:s[85], -4
+A addr           BB25  | s1: %921:s[70],  s1: %1862:scc = s_add_u32 %919:s[69], 4
+A addr           BB25  | s1: %923:s[71],  s1: %1863:scc = s_add_u32 %919:s[69], 8
+A addr           BB25  | s1: %925:s[69],  s1: %1864:scc = s_add_u32 %919:s[69], 12
+K                BB25  | s_clause imm:3
+C                BB25  | s1: %920:s[85] = s_buffer_load_dword %830:s[8-11], %918:s[85] storage:buffer semantics:private,reorder
+C                BB25  | s1: %922:s[70] = s_buffer_load_dword %830:s[8-11], %921:s[70] storage:buffer semantics:private,reorder
+C                BB25  | s1: %924:s[71] = s_buffer_load_dword %830:s[8-11], %923:s[71] storage:buffer semantics:private,reorder
+C                BB25  | s1: %926:s[69] = s_buffer_load_dword %830:s[8-11], %925:s[69] storage:buffer semantics:private,reorder
+G                BB25  | s1: %1753:scc = s_cmp_eq_i32 %694:s[32], 1
+J                BB25  | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+G                BB25  | s2: %745:vcc = s_cselect_b64 -1, 0, %1753:scc
+G                BB25  | s1: %1754:scc = s_cmp_ge_u32 1, %694:s[32]
+G                BB25  | s2: %747:s[4-5] = s_cselect_b64 -1, 0, %1754:scc
+G                BB25  | s1: %1755:scc = s_cmp_eq_i32 %694:s[32], 0
+J                BB25  | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+G                BB25  | s2: %749:s[6-7] = s_cselect_b64 -1, 0, %1755:scc
+G                BB25  | s1: %1865:scc = s_cmpk_gt_u32 %367:s[86] imm:407
+H                BB25  | s1: %0:s[72] = s_mov_b32 %1865:scc
+G                BB25  | s1: %1868:scc = s_cmpk_gt_u32 %367:s[86] imm:411
+J                BB25  | s_delay_alu salu_cycle_1 skip_1 salu_cycle_1
+H                BB25  | s1: %0:s[73] = s_mov_b32 %1868:scc
+G                BB25  | s1: %1871:scc = s_cmpk_gt_u32 %367:s[86] imm:415
+H                BB25  | s1: %0:s[74] = s_mov_b32 %1871:scc
+K                BB25  | s_waitcnt lgkmcnt(0)
+G                BB25  | s1: %841:s[39] = s_mul_i32 %834:s[39], %2007:s[41]
+K                BB25  | s_waitcnt vmcnt(13)
+F                BB25  | v1: %729:v[32] = v_lshlrev_b32 8, %728:v[7]
+G                BB25  | s1: %844:s[40] = s_mul_i32 %836:s[40], %2008:s[42]
+G                BB25  | s1: %847:s[38] = s_mul_i32 %838:s[38], %2009:s[43]
+G                BB25  | s1: %863:s[50] = s_mul_i32 %856:s[50], %2010:s[52]
+G                BB25  | s1: %866:s[51] = s_mul_i32 %858:s[51], %2011:s[53]
+G                BB25  | s1: %869:s[49] = s_mul_i32 %860:s[49], %2012:s[54]
+G                BB25  | s1: %946:s[75] = s_sext_i32_i16 %847:s[38]
+G                BB25  | s1: %958:s[38],  s1: %1876:scc = s_ashr_i32 %847:s[38], 16
+F                BB25  | v1: %737:v[7] = v_lshrrev_b32 16, %728:v[7]
+F                BB25  | v1: %730:v[33] = v_bfe_u32 %729:v[32], 8, 8
+F                BB25  | v1: %734:v[32] = v_bfe_u32 %729:v[32], 16, 8
+F                BB25  | v1: (precise)%947:v[30] = v_cvt_f32_i32 %946:s[75]
+F                BB25  | v1: (precise)%959:v[31] = v_cvt_f32_i32 %958:s[38]
+F                BB25  | v1: (precise)%738:v[7] = v_cvt_f32_u32 %737:v[7]
+F                BB25  | v1: %731:v[33] = v_lshlrev_b32 8, (is16bit)%730:v[33]
+J                BB25  | s_delay_alu valu_dep_2 skip_2 valu_dep_2
+F                BB25  | v1: (precise)%739:v[7] = v_fma_f32 %738:v[7], %703:s[35], %691:s[31]
+F                BB25  | v1: %733:v[33] = v_and_or_b32 0xff, %725:v[12], %731:v[33]
+F                BB25  | v1: %742:v[12] = v_lshrrev_b32 8, %725:v[12]
+F                BB25  | v1: %736:v[32] = v_lshl_or_b32 %734:v[32], 16, %733:v[33]
+F                BB25  | v1: (precise)%743:v[12] = v_cvt_f32_u32 %742:v[12]
+J                BB25  | s_delay_alu valu_dep_2 skip_4 valu_dep_4
+F                BB25  | v1: (precise)%740:v[32] = v_cvt_f32_u32 %736:v[32]
+F                BB25  | v1: (precise)%744:v[12] = v_fma_f32 %743:v[12], %697:s[33], %685:s[15]
+K                BB25  | s_waitcnt vmcnt(9)
+F                BB25  | v1: (precise)%937:v[35] = v_subrev_f32 %832:s[37], %780:v[14]
+F                BB25  | v1: (precise)%943:v[14] = v_mul_f32 0x3d000000, %780:v[14]
+F                BB25  | v1: (precise)%741:v[32] = v_fma_f32 %740:v[32], %700:s[34], %688:s[28]
+J                BB25  | s_delay_alu valu_dep_2 skip_1 valu_dep_2
+F                BB25  | v1: (precise)%944:v[14] = v_trunc_f32 %943:v[14]
+K                BB25  | s_waitcnt_depctr sa_sdst(0)
+F                BB25  | v1: %746:v[34] = v_cndmask_b32 %744:v[12], %741:v[32], %745:vcc
+G                BB25  | s2: %751:vcc,  s1: %1757:scc = s_andn2_b64 %745:vcc, %749:s[6-7]
+F                BB25  | v1: %748:v[12] = v_cndmask_b32 %739:v[7], %744:v[12], %747:s[4-5]
+F                BB25  | v1: (precise)%945:v[35] = v_fmamk_f32 %944:v[14], %937:v[35], 0xc2000000
+F                BB25  | v1: (precise)%948:v[14] = v_sub_f32 %944:v[14], %947:v[30]
+K                BB25  | s_waitcnt_depctr sa_sdst(0)
+F                BB25  | v1: %752:v[32] = v_cndmask_b32 %741:v[32], %739:v[7], %751:vcc
+K                BB25  | s_waitcnt vmcnt(5)
+F                BB25  | v1: (precise)%940:v[36] = v_subrev_f32 %841:s[39], %794:v[19]
+F                BB25  | v1: %753:v[34] = v_cndmask_b32 %746:v[34], %739:v[7], %749:s[6-7]
+F                BB25  | v1: (precise)%954:v[19] = v_mul_f32 0x3d000000, %794:v[19]
+F                BB25  | v1: (precise)%953:v[14] = v_fmamk_f32 %948:v[14], %945:v[35], 0x42000000
+G                BB25  | s1: %885:s[57] = s_mul_i32 %878:s[57], %2013:s[59]
+J                BB25  | s_delay_alu valu_dep_3
+F                BB25  | v1: (precise)(InfNaNPreserve)%936:v[16] = v_mul_legacy_f32 %774:v[16], %753:v[34]
+F                BB25  | v1: (precise)(InfNaNPreserve)%939:v[17] = v_mul_legacy_f32 %776:v[17], %753:v[34]
+F                BB25  | v1: (precise)(InfNaNPreserve)%949:v[18] = v_mul_legacy_f32 %778:v[18], %753:v[34]
+G                BB25  | s1: %888:s[58] = s_mul_i32 %880:s[58], %2014:s[60]
+F                BB25  | v1: (precise)%955:v[19] = v_trunc_f32 %954:v[19]
+G                BB25  | s1: %891:s[56] = s_mul_i32 %882:s[56], %2015:s[61]
+G                BB25  | s1: %907:s[64] = s_mul_i32 %900:s[64], %2016:s[66]
+G                BB25  | s1: %910:s[65] = s_mul_i32 %902:s[65], %2017:s[67]
+G                BB25  | s1: %913:s[63] = s_mul_i32 %904:s[63], %2018:s[68]
+F                BB25  | v1: (precise)%938:v[16] = v_fmac_f32 %752:v[32], %788:v[21], %936:v[16]
+F                BB25  | v1: (precise)%950:v[17] = v_fmac_f32 %752:v[32], %790:v[22], %939:v[17]
+F                BB25  | v1: (precise)%961:v[18] = v_fmac_f32 %752:v[32], %792:v[23], %949:v[18]
+F                BB25  | v1: (precise)%956:v[36] = v_fmamk_f32 %955:v[19], %940:v[36], 0xc2000000
+F                BB25  | v1: (precise)%960:v[19] = v_sub_f32 %955:v[19], %959:v[31]
+K                BB25  | s_waitcnt vmcnt(4)
+F                BB25  | v1: (precise)%951:v[16] = v_fmac_f32 %748:v[12], %802:v[25], %938:v[16]
+K                BB25  | s_waitcnt vmcnt(3)
+F                BB25  | v1: (precise)%962:v[17] = v_fmac_f32 %748:v[12], %804:v[26], %950:v[17]
+K                BB25  | s_waitcnt vmcnt(2)
+F                BB25  | v1: (precise)%966:v[18] = v_fmac_f32 %748:v[12], %806:v[27], %961:v[18]
+K                BB25  | s_waitcnt vmcnt(1)
+F                BB25  | v1: (precise)%964:v[24] = v_subrev_f32 %844:s[40], %808:v[24]
+F                BB25  | v1: (precise)%965:v[19] = v_fmamk_f32 %960:v[19], %956:v[36], 0x42000000
+F                BB25  | v1: (precise)%963:v[14] = v_add_f32 %953:v[14], %951:v[16]
+J                BB25  | s_delay_alu valu_dep_3
+F                BB25  | v1: (precise)%972:v[18] = v_add_f32 %966:v[18], %964:v[24]
+F                BB25  | v1: (precise)%969:v[19] = v_add_f32 %965:v[19], %962:v[17]
+F                BB25  | v1: (precise)(InfNaNPreserve)%967:v[37] = v_mul_legacy_f32 %866:s[51], %963:v[14]
+F                BB25  | v1: (precise)(InfNaNPreserve)%968:v[38] = v_mul_legacy_f32 %863:s[50], %963:v[14]
+F                BB25  | v1: (precise)(InfNaNPreserve)%970:v[39] = v_mul_legacy_f32 %869:s[49], %963:v[14]
+F                BB25  | v1: (precise)(InfNaNPreserve)%971:v[14] = v_mul_legacy_f32 %854:s[48], %963:v[14]
+K                BB25  | s_waitcnt vmcnt(0)
+F                BB25  | v1: %1877:v[29] = v_bfe_u32 %820:v[29], %763:v[8], 1
+G                BB25  | s1: %929:s[70] = s_mul_i32 %922:s[70], %2019:s[72]
+F                BB25  | v1: (precise)%974:v[37] = v_fmac_f32 %888:s[58], %969:v[19], %967:v[37]
+G                BB25  | s1: %932:s[71] = s_mul_i32 %924:s[71], %2020:s[73]
+G                BB25  | s1: %935:s[69] = s_mul_i32 %926:s[69], %2021:s[74]
+F                BB25  | v1: (precise)%973:v[38] = v_fmac_f32 %885:s[57], %969:v[19], %968:v[38]
+F                BB25  | v1: (precise)%976:v[39] = v_fmac_f32 %891:s[56], %969:v[19], %970:v[39]
+F                BB25  | v1: (precise)%975:v[14] = v_fmac_f32 %876:s[55], %969:v[19], %971:v[14]
+F                BB25  | s2: %985:vcc = v_cmp_eq_i32 0, %1877:v[29]
+F                BB25  | v1: (precise)%978:v[37] = v_fmac_f32 %910:s[65], %972:v[18], %974:v[37]
+F                BB25  | v1: (precise)%977:v[38] = v_fmac_f32 %907:s[64], %972:v[18], %973:v[38]
+F                BB25  | v1: (precise)%980:v[39] = v_fmac_f32 %913:s[63], %972:v[18], %976:v[39]
+F                BB25  | v1: (precise)%979:v[14] = v_fmac_f32 %898:s[62], %972:v[18], %975:v[14]
+J                BB25  | s_delay_alu valu_dep_4 skip_3 valu_dep_4
+F                BB25  | v1: (precise)%981:v[37] = v_add_f32 %932:s[71], %978:v[37]
+F                BB25  | v1: (precise)%984:v[38] = v_add_f32 %929:s[70], %977:v[38]
+F                BB25  | v1: (precise)%983:v[39] = v_add_f32 %935:s[69], %980:v[39]
+F                BB25  | v1: (precise)%982:v[7] = v_add_f32 %920:s[85], %979:v[14]
+F                BB25  | v1: %986:v[37] = v_cndmask_b32 0, %981:v[37], %985:vcc
+F                BB25  | v1: %989:v[38] = v_cndmask_b32 0, %984:v[38], %985:vcc
+F                BB25  | v1: %988:v[39] = v_cndmask_b32 1.0, %983:v[39], %985:vcc
+F                BB25  | v1: %990:v[40] = v_cndmask_b32 0, %982:v[7], %985:vcc
+G ctl            BB28  | s2: %0:exec,  s1: %1937:scc = s_andn2_b64 -1, %0:exec
+H val            BB28  | v1: %0:v[37] = v_mov_b32 0
+H val            BB28  | v1: %0:v[38] = v_mov_b32 0
+H val            BB28  | v1: %0:v[39] = v_mov_b32 0
+H val            BB28  | v1: %0:v[40] = v_mov_b32 0
+G ctl            BB30  | s2: %0:exec = s_mov_b64 -1
+G ctl            BB30  | s2: %0:exec = v_cmpx_lt_u32 %105:v[0], %657:v[4]
+G                BB30  | s_cbranch_execz block:BB36
+B addr           BB31  | v1: %998:v[6] = v_add_lshl_u32 %658:v[6], %637:v[9], 2
+J                BB31  | s_delay_alu valu_dep_1 next valu_dep_1
+B addr           BB31  | v1: %999:v[6] = v_add_u32 %626:s[93], %998:v[6]
+B addr           BB31  | v1: %1000:v[1] = v_add_u32 %108:s[29], %999:v[6]
+B addr           BB31  | v1: %1001:v[6] = v_add_u32 3, %999:v[6]
+J                BB31  | s_delay_alu valu_dep_1 skip_1 valu_dep_1
+B addr           BB31  | s2: %1002:vcc = v_cmp_gt_u32 %78:s[30], %1001:v[6]
+B addr           BB31  | v1: %1003:v[1] = v_cndmask_b32 -16, %1000:v[1], %1002:vcc
+A addr           BB31  | v1: %1004:v[1] = v_and_b32 -4, %1003:v[1]
+D                BB31  | v1: %1005:v[1] = buffer_load_dword %113:s[44-47], %1004:v[1], 0 offen storage:buffer semantics:private,reorder
+K                BB31  | s_waitcnt vmcnt(0)
+F                BB31  | v1: %1006:v[2] = v_and_b32 0x7f, %1005:v[1]
+F                BB31  | v1: %1008:v[3] = v_bfe_u32 %1005:v[1], 7, 7
+F                BB31  | v1: %1011:v[1] = v_bfe_u32 %1005:v[1], 14, 7
+J                BB31  | s_delay_alu valu_dep_3 skip_2 valu_dep_1
+F                BB31  | v1: %1007:v[2] = v_add_u32 %1006:v[2], %656:v[10]
+F                BB31  | v1: %1014:v[3] = v_add_lshl_u32 %1008:v[3], %656:v[10], 10
+F                BB31  | v1: %1017:v[1] = v_add_lshl_u32 %1011:v[1], %656:v[10], 20
+F                BB31  | v1: %1018:v[7] = v_or3_b32 %1017:v[1], %1007:v[2], %1014:v[3]
+G ctl            BB36  | s2: %0:exec = s_mov_b64 -1
+G ctl            BB36  | s1: %1020:s[2],  s1: %1885:scc = s_max_u32 %661:s[0], %662:s[1]
+G ctl            BB36  | s1: %1886:scc = s_cmp_eq_i32 %662:s[1], 0
+G ctl            BB36  | s2: %1026:vcc = v_cmp_le_u32 %662:s[1], %105:v[0]
+G ctl            BB36  | s2: %1021:s[4-5] = s_cselect_b64 -1, 0, %1886:scc
+G ctl            BB36  | s1: %1887:scc = s_cmpk_gt_u32 %1020:s[2] imm:128
+J                BB36  | s_delay_alu salu_cycle_1 next salu_cycle_1
+G ctl            BB36  | s2: %1022:s[6-7] = s_cselect_b64 -1, 0, %1887:scc
+G ctl            BB36  | s2: %1023:s[4-5],  s1: %1888:scc = s_or_b64 %1021:s[4-5], %1022:s[6-7]
+G ctl            BB36  | s1: %1889:scc = s_cmp_eq_i32 %661:s[0], 0
+J                BB36  | s_delay_alu salu_cycle_1 next salu_cycle_1
+G ctl            BB36  | s2: %1024:s[6-7] = s_cselect_b64 -1, 0, %1889:scc
+G ctl            BB36  | s2: %1025:s[4-5],  s1: %1890:scc = s_or_b64 %1024:s[6-7], %1023:s[4-5]
+J                BB36  | s_delay_alu salu_cycle_1
+G ctl            BB36  | s2: %0:exec,  s1: %1892:scc = s_nor_b64 %1025:s[4-5], %1026:vcc
+G                BB36  | s_cbranch_execz block:BB40
+F                BB37  | v1: %1030:v[0] = v_and_b32 0x3ff, %1019:v[7]
+F                BB37  | v1: %1033:v[1] = v_bfe_u32 %1019:v[7], 20, 10
+F                BB37  | v1: %1035:v[2] = v_bfe_u32 %1019:v[7], 10, 10
+J                BB37  | s_delay_alu valu_dep_1 next valu_dep_1
+F                BB37  | v1: %1036:v[1] = v_max3_u32 %1033:v[1], %1030:v[0], %1035:v[2]
+F                BB37  | s2: %1038:vcc = v_cmp_le_u32 %661:s[0], %1036:v[1]
+F                BB37  | v1: %1039:v[7] = v_cndmask_b32 %1019:v[7], neg(0), %1038:vcc
+J                BB37  | s_delay_alu valu_dep_1 skip_3 valu_dep_4
+F                BB37  | v1: %1041:v[3] = v_and_b32 0x1ff, %1039:v[7]
+F                BB37  | s2: %1042:vcc = v_cmp_gt_i32 0, %1039:v[7]
+F                BB37  | v1: %1046:v[4] = v_bfe_u32 %1039:v[7], 10, 9
+F                BB37  | v1: %1049:v[7] = v_bfe_u32 %1039:v[7], 20, 9
+F                BB37  | s2: %1043:s[0-1] = v_cmp_le_u32 0x80, %1041:v[3]
+G                BB37  | s2: %1044:s[0-1],  s1: %1896:scc = s_or_b64 %1042:vcc, %1043:s[0-1]
+F                BB37  | s2: %1047:vcc = v_cmp_le_u32 0x80, %1046:v[4]
+G                BB37  | s2: %1048:s[0-1],  s1: %1898:scc = s_or_b64 %1044:s[0-1], %1047:vcc
+F                BB37  | s2: %1050:vcc = v_cmp_le_u32 0x80, %1049:v[7]
+G                BB37  | s2: %1051:vcc,  s1: %1900:scc = s_nor_b64 %1048:s[0-1], %1050:vcc
+K                BB37  | s_waitcnt_depctr sa_sdst(0)
+F                BB37  | v1: %1052:v[3] = v_cndmask_b32 0, %1041:v[3], %1051:vcc
+F                BB37  | v1: %1053:v[4] = v_cndmask_b32 0, %1046:v[4], %1051:vcc
+F                BB37  | v1: %1054:v[7] = v_cndmask_b32 0, %1049:v[7], %1051:vcc
+G ctl            BB40  | s2: %0:exec,  s1: %1939:scc = s_andn2_b64 -1, %0:exec
+H val            BB40  | v1: %0:v[3] = v_mov_b32 0
+H val            BB40  | v1: %0:v[4] = v_mov_b32 0
+H val            BB40  | v1: %0:v[7] = v_mov_b32 0
+G ctl            BB42  | s2: %0:exec = s_mov_b64 -1
+G                BB42  | s_barrier
+F val            BB42  | s1: %1060:m0,  s1: %1904:scc = s_bfe_u32 %1077:s[3], 0x40018
+G                BB42  | s_cbranch_scc1 block:BB44
+H val            BB43  | s1: %0:s[0] = s_mov_b32 0x80080
+H                BB43  | s1: %0:s[1] = s_mov_b32 %1060:m0
+H val            BB43  | s1: %0:m0 = s_mov_b32 %1062:s[0]
+J                BB43  | s_delay_alu salu_cycle_1
+G                BB43  | s_sendmsg %2022:m0 sendmsg(gs_alloc_req)
+G                BB43  | s_branch block:BB45
+H val            BB44  | s1: %0:s[1] = s_mov_b32 %1060:m0
+F val            BB45  | v1: %1066:v[4] = v_min_u32 0x7f, %1056:v[4]
+F val            BB45  | v1: %1068:v[3] = v_min_u32 0x7f, %1057:v[3]
+F val            BB45  | v1: %1071:v[7] = v_min_u32 0x7f, %1055:v[7]
+H val            BB45  | s1: %0:m0 = s_mov_b32 %2024:s[1]
+J                BB45  | s_delay_alu valu_dep_2 next valu_dep_1
+F val            BB45  | v1: %1069:v[4] = v_lshl_or_b32 (is16bit)%1066:v[4], 10, %1068:v[3]
+F val            BB45  | v1: %1073:v[7] = v_lshl_or_b32 (is16bit)%1071:v[7], 20, %1069:v[4]
+D                BB45  | exp %992:v[40], %993:v[38], %994:v[37], %995:v[39], %1908:m0 done pos0
+D                BB45  | exp %1073:v[7],  v1: undef,  v1: undef,  v1: undef, %1908:m0 en:r*** done prim
+G                BB45  | s_endpgm

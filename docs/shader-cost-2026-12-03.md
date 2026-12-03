@@ -127,13 +127,11 @@ does not make it shorter.
 
 ## What comes next
 
-Read the final listings of the main geometry's shaders, the dearest family
-of the frame and one of those that grow most, and say what the extra scalar
-instructions and the single-lane ones are and what in the translator makes
-them. Any change there is in `victory-shader`: every shader translates again
-and every pipeline is prepared again, so changes are to be gathered and made
-at once, with `VICTORY_SHADER_OPT=191` and upstream pull requests 166 and
-257 among them.
+Done the same day: `docs/shader-why-2026-12-03.md` reads the final listings
+and says where the extra instructions come from. Half of them are the
+translator's machinery for finding each view of memory on the card and
+checking the bounds of each access. The change that takes it out (the host
+resolves each view when it writes the record) is being made.
 
 ## Files
 
