@@ -145,6 +145,7 @@ Settings go after the mode, or in `run.conf`:
 | `VICTORY_TREE_QUALITY=2`, `VICTORY_TREE_TESS=0`, `VICTORY_FOLIAGE_TIER=0` | The tree LOD tier, 0 to 3; no tree tessellation; the lowest foliage distance tier |
 | `VICTORY_TESS_LOW=1`, `VICTORY_ITER_TIER=0` | Tessellation and deep surfaces at Low; the subsystems' iteration counts at Low |
 | `VICTORY_WORLD_DIST_SCALE=0.45` | The world's LOD distances scaled, 0.05 to 1.0 |
+| `VICTORY_RESERVE_RELEASE=1` | The room kept for render targets (3 GiB less what they hold) goes back to textures once the world has been drawn for 20 s and the targets have not grown for 20 s, for good. Without it the room comes back only when the targets hold 1.5 GiB, which the Series S profile's never do (upstream pull request 216, its first switch). Not measured yet. Off by default |
 | `MUTE=1` | No sound |
 
 ## Patches

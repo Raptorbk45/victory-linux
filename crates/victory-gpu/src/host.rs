@@ -7887,6 +7887,7 @@ impl Meter {
         let fps = frames / elapsed.as_secs_f64();
         let ms = elapsed.as_secs_f64() * 1000.0 / frames;
         let draws = (drawn - self.drawn) as f64 / frames;
+        crate::resource::drew(draws);
         (self.since, self.frames, self.drawn) = (crate::clock::Instant::now(), 0, drawn);
         let worst_ms = std::mem::take(&mut self.worst).as_secs_f64() * 1000.0;
         let over = std::mem::take(&mut self.over);

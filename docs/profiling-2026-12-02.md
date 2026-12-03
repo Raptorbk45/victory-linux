@@ -323,10 +323,17 @@ What the picks showed:
   run long, 25,170 MB of host copies let go for room or age in 13.3 minutes
   (4,804 MB in the 2.6 minutes of the run before).
 - Pull request 258: in the shootout 228 frames a minute of 50 ms or more,
-  148 of 100 ms or more in nine minutes. In more than half of them the wait
-  for the card is 0; preparing (11.5 ms of median) and copies (4.8 ms)
-  account for some 16 of 63 ms, and the line does not say what the rest is.
-  Those frames are not the card's.
+  148 of 100 ms or more in nine minutes. (Corrected the same day: these
+  notes said those frames are not the card's. With the shootout's median
+  frame at 46 ms a frame of 50 ms is an ordinary one, and the line's
+  `gpu_wait_ms` is the sender standing at its cap, not the card idle. By
+  the second's lines the card is busy 96 % of the time there, and 93 to
+  94 % in the seconds that have a frame of 100 ms or more.) The frames of
+  100 ms or more, in 101 of 439 seconds, go with the textures uploaded that
+  second: 5.3 MB a frame in the seconds without one, 9.3 with one, 14.3
+  with two or more. Correlation of a second's worst frame with its texture
+  megabytes 0.61, with preparing 0.50, with copies 0.41, with new pipelines
+  0.12.
 - One warning, once: `a queue still stood at a wait at a present: it was not
   met`. Not checked against earlier runs; `VICTORY_LATE_FENCE=1` is new.
 
@@ -351,7 +358,9 @@ it says 29 now.
 ### Open after this run
 
 1. The room kept for render targets (pull request 164 was not enough).
-2. The long frames of the shootout, which are not waits for the card.
+2. The frames of 100 ms or more in the shootout, which go with the texture
+   uploads: whether giving the render targets' room back
+   (`VICTORY_RESERVE_RELEASE=1`, added after this run) lowers them.
 3. Whether the constant costs frame time against the estimate: two runs at
    one spot with the camera still.
 4. The flicker of trees and grass with one translating thread.

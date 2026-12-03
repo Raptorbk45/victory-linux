@@ -1809,6 +1809,47 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
     }
 }
 
+/// A second of frames with this many draws each or more is the world: menus
+/// and loading screens draw under 500, and with the LOD settings lowered a
+/// world frame can be 1,500.
+const WORLD_DRAWS: f64 = 1_000.0;
+
+/// When the world was first drawn ([`crate::host::now_ms`], at least 1; 0:
+/// not yet).
+static WORLD_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Told each second the draws a frame (the frame-rate meter in `host.rs`).
+pub(crate) fn drew(draws: f64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if draws >= WORLD_DRAWS && WORLD_MS.load(Relaxed) == 0 {
+        WORLD_MS.store(crate::host::now_ms().max(1), Relaxed);
+    }
+}
+
+/// How long render targets must have stopped growing, and the world been
+/// drawn, before the room kept for them is given back.
+const SETTLE_MS: u64 = 20_000;
+
+/// Whether the room kept for render targets ([`targets_room_kept`]) is given
+/// back to textures with `VICTORY_RESERVE_RELEASE=1`: they grew by no 64 MiB
+/// in `quiet_ms`, and either hold half of the `most` kept for them (as
+/// without the switch) or the world has been drawn for `world_for_ms`.
+///
+/// The Series S profile's targets (1.3 GB at most here, 720p inside 1080p)
+/// never reach half, and some 1.8 GB stayed kept for whole runs: the sweep
+/// took the card for 92 % full at 75 % and let go copies idle for 1.2 to
+/// 2 s, 1,000 to 1,900 MB a minute (docs/profiling-2026-12-02.md). The rule
+/// is upstream pull request 216's (skalel, GPL-3.0-or-later).
+fn give_back(targets: u64, most: u64, quiet_ms: u64, world_for_ms: u64) -> bool {
+    quiet_ms >= SETTLE_MS && (targets >= most / 2 || world_for_ms >= SETTLE_MS)
+}
+
+/// `VICTORY_RESERVE_RELEASE=1`: [`give_back`] decides, once for good.
+fn reserve_release() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_RESERVE_RELEASE"))
+}
+
 /// The bytes of the card's memory the texture queue leaves free for
 /// render targets and other host copies the host itself writes that are
 /// not made yet: 3,072 MB less what such copies hold now.
@@ -1849,6 +1890,31 @@ pub(crate) fn targets_room_kept() -> u64 {
     };
     GREW[0].store(last, Relaxed);
     GREW[1].store(since, Relaxed);
+    if reserve_release() {
+        // Given back once, for good: a target that grew 64 MiB more would
+        // bring the whole room back for 20 s, and copies idle 2 s go then.
+        static GIVEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if GIVEN.load(Relaxed) {
+            return 0;
+        }
+        let world = WORLD_MS.load(Relaxed);
+        let world_for = if world == 0 {
+            0
+        } else {
+            now.saturating_sub(world)
+        };
+        if give_back(targets, most, now.saturating_sub(since), world_for) {
+            if !GIVEN.swap(true, Relaxed) {
+                tracing::info!(
+                    targets_mb = targets >> 20,
+                    world_s = world_for / 1000,
+                    "the room kept for render targets is given back to textures"
+                );
+            }
+            return 0;
+        }
+        return most.saturating_sub(targets);
+    }
     if settle > 0 && targets >= most / 2 && now.saturating_sub(since) >= settle {
         0
     } else {
