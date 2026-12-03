@@ -28,7 +28,8 @@ tracing off.
 
 `run.sh` sets all of it by default now (see "Defaults"). What was measured,
 what was ruled out and what is still open (trees and grass that flicker,
-textures that wait for their upload): `docs/profiling-2026-12-02.md`.
+host copies of textures let go with room on the card):
+`docs/profiling-2026-12-02.md`.
 
 ## Run
 
@@ -112,7 +113,7 @@ Settings go after the mode, or in `run.conf`:
 | `VICTORY_CARD_POOL=1` | Device-local buffers of 256 KiB or less are placed together in 4 MiB heaps instead of taking 256 KiB of the card each (upstream #110, where it is on by default). Off by default |
 | `VICTORY_BC7_DICTIONARY=1` | BC7 dictionary entries read as BCPack.dll reads them (upstream b73c5c5, where it is on by default: 2.1 of the title's 2.9 million BC7 blocks came out one pixel off without it). Off by default |
 | `VICTORY_LOD_SCALE=0.35` | How far detailed models reach: 1.0 (the title's) is 1,000 m, 0.1 is 145 m. 0.05 to 1.0; fewer draws, more pop-in. Off by default |
-| `VICTORY_SMALL_CULL=2.5` | Small objects go sooner the higher it is (the title's 1.0; 0.25 to 16). Off by default |
+| `VICTORY_SMALL_CULL=2.5` | Small objects go sooner the higher it is (the title's 1.0; 0.25 to 128). Off by default |
 | `VICTORY_VEHICLE_LOD_BIAS=0.5` | Simpler distant vehicles the higher it is (the title's 0.0; -2 to 4). Off by default |
 | `VICTORY_SHADER_OPT=191` | The translator's usual passes (63, the default) plus the experimental reuse of dominated raw buffer loads across blocks (upstream fd19a20). The shader cache keys include it: every pipeline is prepared again. Off by default |
 | `VICTORY_PAGES_SEEN=1` | Also move to the card title pages it was only shown, never read hot (off: they filled VRAM at 8 MB/s) |
@@ -126,6 +127,15 @@ Settings go after the mode, or in `run.conf`:
 | `VICTORY_QUIET_WAITS=none` | A measurement: every wait of the title is left out, whatever it waits for. The picture breaks |
 | `VICTORY_WAIT_CENSUS=1` | With `VICTORY_QUIET_WAITS=count`: every 10 s a `wait census` line, the title's waits by the programs recorded before and after them |
 | `VICTORY_SKIP_FAMILIES_FILE=<file>` | A measurement: the file holds beginnings of the title's program names (`CS_RaytracingResolve`, `MS_VS_CascadeShadows`) between commas or lines; it is read again every second and the draws and dispatches of the pipelines named so are left out meanwhile. For telling what each family costs a frame with the game running and the camera still |
+| `VICTORY_LATE_FENCE=1` | A queue that waits for a fence whose signal is already in the host queue's line goes behind it instead of waiting for the card to run it (upstream pull request 212: 1 % low 16-17 to 19.7 fps on an RX 7800 XT). Not measured here. Off by default |
+| `VICTORY_LOW_SHADOWS=1024` | The shadow map's size: 512, 768, 1024, 1280, 1536 or 2048. This row and the seven below are the title's own settings patched at load (upstream pull request 211), off by default, not measured here |
+| `VICTORY_SHADOW_CASCADES=2` | Shadow cascades in use, 1 to 3 (the title's 4) |
+| `VICTORY_SHADOW_DIST=low` | The extended and four-cascade shadow distances at zero |
+| `VICTORY_GRASS_SHADOWS=0`, `VICTORY_SHADOW_EXTRAS=0` | No grass shadows; no alpha-tinted and particle shadows |
+| `VICTORY_LOW_VOLUMETRIC=1`, `VICTORY_VOLUMETRIC_QUALITY=2` | A 128-pixel volumetric and reflection map; the raymarch and lighting quality tiers, 0 to 3 |
+| `VICTORY_TREE_QUALITY=2`, `VICTORY_TREE_TESS=0`, `VICTORY_FOLIAGE_TIER=0` | The tree LOD tier, 0 to 3; no tree tessellation; the lowest foliage distance tier |
+| `VICTORY_TESS_LOW=1`, `VICTORY_ITER_TIER=0` | Tessellation and deep surfaces at Low; the subsystems' iteration counts at Low |
+| `VICTORY_WORLD_DIST_SCALE=0.45` | The world's LOD distances scaled, 0.05 to 1.0 |
 | `MUTE=1` | No sound |
 
 ## Patches

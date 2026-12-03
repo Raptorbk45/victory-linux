@@ -23,8 +23,8 @@ rendered.
   LOD settings. They are the defaults of `run.sh` now.
 - What did not: moving more title memory to the card, the hair program's
   memory, the title's waits, the streaming threads, smaller textures.
-- Still open: trees and grass flicker, and thousands of textures wait for
-  their upload with a quarter of the card free.
+- Still open: trees and grass flicker, and host copies of textures are let
+  go after 1.2 to 2 s idle with a quarter of the card free.
 
 ## The runs
 
@@ -151,7 +151,7 @@ stand-in there and is off unless asked. The one run with
 `VICTORY_AMBIENT=constant:0.8` showed no such faces. It had
 `VICTORY_IN_PLACE_ALONE=wrote` too; the two were not told apart.
 
-**Trees and grass flicker. Open.** Three leads:
+**Trees and grass flicker. Open.** Five leads:
 
 - The batch of clamped indirect arguments used after a shader wrote the
   arguments (upstream pull request 121; the comment at the place says such a
@@ -163,14 +163,45 @@ stand-in there and is off unless asked. The one run with
   Four runs, no more than that.
 - The temporal upscaler on thin foliage. Not tried
   (`VICTORY_UPSCALER=6 VICTORY_RENDER_SCALE=0.667`).
+- A texture that comes in is shown as nothing, then as a neutral grey (alpha
+  0.5), then as itself, 1 to 3 frames in all; with alpha test that is a
+  flash. In steady play 10 slots a second went through the neutral texture
+  in the run without flicker, 21 on Series S, 75 with
+  `VICTORY_TEXTURE_MAX_SIZE=512`. Three runs.
+- The order the title's lists are translated in on threads (`list/thin.rs`,
+  12 here). The author of upstream pull request 204 (the batch fix again)
+  closed it saying his flicker was that order and not the batches; his
+  change is not published. Not tried with one thread.
 
-**Textures that wait.** At any moment 8,000 to 12,000 textures picked by
-index wait for their upload (22,000 at most) with the card at 74 to 77 % of
-its budget, and 1,200 to 1,650 a run are uploaded from memory that read all
-zeros, of which 34 to 68 are filled later. The title's memory for a texture
-arrives 3 to 15 s after it is first wanted on average (`texture_late`,
-`after_memory`), and streaming is not what holds it. Why they wait is not
-known.
+**Host copies of textures let go with room on the card.** (Corrected on 3
+December. These notes said 8,000 to 12,000 textures wait for their upload.
+They do not: the log's `waiting for their memory` also counted slots
+uploaded whole that wait for their next look. Upstream pull request 188,
+picked since, counts those apart. In steady play 13 to 60 slots of some
+8,000 in the queue were due.)
+
+What does happen: `resource::targets_room_kept` keeps 3 GiB less the render
+targets' bytes free of textures, and gives that room back only once the
+targets hold 1.5 GiB. In the four logs read the sweep goes under pressure
+with the card at 64 % of its budget, which puts the targets at 1.3 GB at
+most. So on the Series S profile the room, some 1.8 GB, is never given
+back, the sweep takes the card for 92 % full at 75 %, and host copies idle
+for 1.2 to 2 s are let go, 192 MB a sweep. `no room` comes in bursts of
+loading, with the card at 70 to 73 %. Upstream pull request 216 (open)
+finds the same on an RX 6750 XT and gives the room back
+(`VICTORY_RESERVE_RELEASE=1`); it does not apply to this tree as it is.
+Upstream pull request 164, picked since, takes the idle time for copies
+inside blocks that stay from what the textures hold, not from the whole
+card. Here that use is right at its 80 % line, so it may or may not stop
+the letting go. Not measured yet.
+
+A texture a slot shows is never let go by the sweep. What the sweep does is
+make copies that would have come back at once be made and uploaded again.
+
+1,200 to 1,650 times a run a texture is uploaded from memory that read all
+zeros, and 34 to 68 are counted as filled later. That second count misses
+the ones a notice of the runtime's or a rewrite of the slot brings back, so
+how many stay black is not known from these logs.
 
 **Draws dropped (140 to 240 a frame).** By the logs of diagnostic builds of
 this branch these are the stages of the ray-tracing structure builder, which
@@ -186,7 +217,8 @@ is off; not geometry.
    (loads read once across blocks) has never been measured in play; it
    prepares every pipeline again.
 2. The flicker of trees and grass has no known cause.
-3. Thousands of textures wait with room on the card.
+3. The room kept for render targets is never given back on the Series S
+   profile, and host copies of textures are let go with room on the card.
 4. The Jason shootout has not been measured with the new defaults.
 5. The title's `settings.xml` is edited by hand.
 
@@ -207,3 +239,29 @@ Names of the title's programs come from their containers
 `VICTORY_SHADER_SAVE=<dir>` writes each container and its translation; the
 hash vkd3d-proton shows in RGP's markers is the 64-bit FNV-1 of the
 translated file.
+
+## Added on 3 December: picked from upstream
+
+From `lobomfz/VIctory-xmem`, as their authors wrote them (`git log` has the
+hashes). None measured here yet.
+
+- Pull request 163: a texture without a write watch is not looked at again
+  every frame.
+- Pull request 164: the idle time for letting go copies inside texture
+  blocks that stay goes by what the textures hold.
+- Pull request 188: slots uploaded whole that wait for a look are counted
+  apart from those that wait for memory.
+- Pull request 212: `VICTORY_LATE_FENCE=1`, off by default.
+- Pull request 258: a frame of 50 ms or more is a log line of its own, with
+  what its time went to.
+- Pull request 259: the game's own preparation of pipelines runs two thirds
+  of the processors' worth of workers.
+- Pull request 211: thirteen settings of the title's engine (shadows,
+  volumetrics, trees, foliage, world distance), all off by default; the
+  README has the rows.
+
+Looked at and not picked: pull requests 255 and 256 (pages and copies of
+title memory on the card; they do not apply over this branch's changes to
+`pull.rs` and `um/residency.rs`), 166 and 257 (the shader translator: every
+shader translates again and every pipeline is prepared again), 216 (see
+above).
