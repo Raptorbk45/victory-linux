@@ -16,9 +16,13 @@ else
   exe="$EXE"
 fi
 if [ ! -f "$exe" ] || [ ! -f "$VK_DRIVER_FILES" ]; then echo "not built yet: run $root/setup.sh"; exit 1; fi
+vram_mb=0
 for dev in /sys/bus/pci/devices/*; do
   if [ "$(cat "$dev/vendor")" = 0x1002 ] && [[ $(cat "$dev/class") = 0x03* ]]; then
     echo on | sudo -n tee "$dev/power/control" >/dev/null 2>&1
+    v=$(cat "$dev/mem_info_vram_total" 2>/dev/null)
+    v=$(( ${v:-0} >> 20 ))
+    if (( v > vram_mb )); then vram_mb=$v; fi
   fi
 done
 for k in $(env | grep -o '^VICTORY_[A-Z0-9_]*'); do unset "$k"; done
@@ -28,7 +32,16 @@ export VICTORY_BVH_IN_PLACE=1
 # VAR=value arguments come after and replace any of them.
 export VICTORY_BVH_BUILDER=0 VICTORY_BVH_HARDWARE=0
 export VICTORY_OUTPUT=1920x1080 VICTORY_FRAME_INTERVAL_MS=0
-export VICTORY_TITLE_CARD_MB=3072 VICTORY_SPLIT=1 VICTORY_PAGES=1
+export VICTORY_SPLIT=1 VICTORY_PAGES=1
+# The card's memory title memory may take: a quarter of the card (3,072 MiB on
+# the 12 GiB card this was measured on), or the card less 12 GiB where that
+# is more. A card under 10 GiB, or one whose size is not found, is left to
+# the program's own rule (the card less 12 GiB, 1 GiB at least).
+if (( vram_mb >= 10240 )); then
+  quarter=$(( (vram_mb / 4 + 128) / 256 * 256 ))
+  less=$(( vram_mb - 12288 ))
+  export VICTORY_TITLE_CARD_MB=$(( less > quarter ? less : quarter ))
+fi
 export VICTORY_LOD_SCALE=0.35 VICTORY_SMALL_CULL=2.5 VICTORY_VEHICLE_LOD_BIAS=0.5
 export VICTORY_AMBIENT=constant:0.8
 # Upstream pull requests 212 and 211 (its "medium" engine settings); an empty

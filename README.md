@@ -62,7 +62,8 @@ and `VAR=value` arguments replace any of it.
 | `VICTORY_OUTPUT=1920x1080` | 1080p out, 720p rendered |
 | `VICTORY_BVH_BUILDER=0`, `VICTORY_BVH_HARDWARE=0` | No ray tracing |
 | `VICTORY_AMBIENT=constant:0.8` | A constant in place of the indirect light the title traces rays for. Unset, the program puts its own estimate from the frame there at 0.8 (`VICTORY_AMBIENT=0.8` for that one, `0` for the title's own output). The one run where faces did not come out black or green at times had the constant (and `VICTORY_IN_PLACE_ALONE=wrote`; the two are not told apart). The runs with the constant were 3 to 5 ms a frame slower at the same draws than the fastest run with the estimate, and no slower than the other run with the estimate: whether the constant costs frame time is not measured |
-| `VICTORY_TITLE_CARD_MB=3072`, `VICTORY_SPLIT=1`, `VICTORY_PAGES=1` | The split and the page mover, sized for a 12 GiB card |
+| `VICTORY_SPLIT=1`, `VICTORY_PAGES=1` | The split and the page mover |
+| `VICTORY_TITLE_CARD_MB` by the card | A quarter of the card's memory (3,072 MiB on a 12 GiB card, where it was measured), or the card less 12 GiB where that is more (4,096 on 16 GiB, 12,272 on 24 GiB; neither measured here). Not set on a card under 10 GiB: the program's own rule, 1 GiB, holds there. A value in `run.conf` or after the mode replaces it |
 | `VICTORY_LOD_SCALE=0.35`, `VICTORY_SMALL_CULL=2.5`, `VICTORY_VEHICLE_LOD_BIAS=0.5` | The title's LOD settings: fewer draws, more pop-in (`1`, `1` and `0` are the title's own) |
 | `VICTORY_LOW_SHADOWS=1024`, `VICTORY_SHADOW_CASCADES=2`, `VICTORY_WORLD_DIST_SCALE=0.45`, `VICTORY_LOW_VOLUMETRIC=1`, `VICTORY_VOLUMETRIC_QUALITY=2`, `VICTORY_TREE_QUALITY=2` | The title's engine settings, the "medium" of upstream pull request 211: a smaller shadow map, two shadow cascades of four, nearer LOD distances, lighter volumetrics and trees. An empty value (`VICTORY_LOW_SHADOWS=`) leaves one at the title's own |
 | `VICTORY_LATE_FENCE=1` | Upstream pull request 212 (`0` turns it off) |
@@ -80,16 +81,13 @@ turns on the ones in this table.
 
 ## The cores and threads
 
-The translating threads are fixed in the code, not a setting. Set them for your
-processor in `crates/victory-gpu/src/list/thin.rs` (the `THREADS` constant, line
-42), and rebuild with `./build.sh`. The default is 12, measured best on a
-Ryzen 5 5600X (6C/12T): more translating threads made more 23 fps peaks there
-(commit `754cbb0`, 10 -> 12).
-
-At run time the code takes `min(your logical processors, THREADS)`, so a
-processor with fewer than 12 threads simply uses all of them. If the title's
-own recording threads are starved of CPU, lower `THREADS`; if the translating
-threads are the bottleneck and you have the cores, raise it (up to your count).
+The translating threads are one per logical processor, 12 at most:
+`VICTORY_THIN_THREADS=<n>` (1 to 64) sets another count without a rebuild.
+The 12 were measured best on a Ryzen 5 5600X (6C/12T, all of its logical
+processors; commit `754cbb0`, 10 -> 12). More than 12 has not been measured
+on any processor: with more cores, try your count and compare. If the
+title's own recording threads are starved of CPU, lower it. The log says the
+count at start (`list translation: the translating threads`).
 
 The streaming threads are a setting: `VICTORY_DSTORAGE_WORKERS` (default: one
 per processor, 8 at most).
@@ -147,6 +145,7 @@ Settings go after the mode, or in `run.conf`:
 | `VICTORY_TESS_LOW=1`, `VICTORY_ITER_TIER=0` | Tessellation and deep surfaces at Low; the subsystems' iteration counts at Low |
 | `VICTORY_WORLD_DIST_SCALE=0.45` | The world's LOD distances scaled, 0.05 to 1.0 |
 | `VICTORY_RESERVE_RELEASE=1` | The room kept for render targets (3 GiB less what they hold) goes back to textures once the world has been drawn for 20 s and the targets have not grown for 20 s, for good. Without it the room comes back only when the targets hold 1.5 GiB, which the Series S profile's never do (upstream pull request 216, its first switch). One run with it: `docs/profiling-2026-12-02.md`. Off by default |
+| `VICTORY_THIN_THREADS=8` | The translating threads, 1 to 64 (default: one per logical processor, 12 at most). `1` translates the title's lists one after another on one thread |
 | `MUTE=1` | No sound |
 
 ## Patches
