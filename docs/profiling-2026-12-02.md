@@ -40,6 +40,9 @@ reach the Jason shootout, the others stay around the boat and the jail.
 | Series S + LOD + `VICTORY_TEXTURE_MAX_SIZE=512` | 29.5 | 43 % | 94 % | 0.3 % | 2,973 |
 | Series S + LOD + `VICTORY_IN_PLACE_ALONE=wrote` + `VICTORY_AMBIENT=constant:0.8` | 27.1 | 8 % | 85 % | 1.7 % | 3,035 |
 
+(Added on 3 December: the 34.5 is one run. See "One run is not a figure" at
+the end.)
+
 In the boat scene with the camera still: 34.8 to 36.3 ms a frame on the
 Series X profile without LOD, 28.5 ms on Series S with LOD.
 
@@ -146,9 +149,13 @@ The Series S profile does.
 ## Pictures that come out wrong
 
 **Faces black or green at times.** With the ray-tracing structure builder
-off the title's probes hold what their memory held; `VICTORY_AMBIENT` puts a
-stand-in there and is off unless asked. The one run with
-`VICTORY_AMBIENT=constant:0.8` showed no such faces. It had
+off the title's probes hold what their memory held, and a stand-in is put
+there (`ambient.rs`). (Corrected on 3 December. These notes said the
+stand-in is off unless asked. In this tree, with `VICTORY_AMBIENT` unset,
+the estimate worked out from the frame runs at 0.8: the module's comment
+says otherwise, the code reads `0.8` for an unset variable and the log says
+`level=0.8 constant=0`. Every run without the switch had it.) The one run
+without such faces had `VICTORY_AMBIENT=constant:0.8`, and
 `VICTORY_IN_PLACE_ALONE=wrote` too; the two were not told apart.
 
 **Trees and grass flicker. Open.** Five leads:
@@ -192,8 +199,8 @@ finds the same on an RX 6750 XT and gives the room back
 (`VICTORY_RESERVE_RELEASE=1`); it does not apply to this tree as it is.
 Upstream pull request 164, picked since, takes the idle time for copies
 inside blocks that stay from what the textures hold, not from the whole
-card. Here that use is right at its 80 % line, so it may or may not stop
-the letting go. Not measured yet.
+card. Here that use is right at its 80 % line, and it did not stop the
+letting go (the run of 3 December, below).
 
 A texture a slot shows is never let go by the sweep. What the sweep does is
 make copies that would have come back at once be made and uploaded again.
@@ -243,7 +250,7 @@ translated file.
 ## Added on 3 December: picked from upstream
 
 From `lobomfz/VIctory-xmem`, as their authors wrote them (`git log` has the
-hashes). None measured here yet.
+hashes).
 
 - Pull request 163: a texture without a write watch is not looked at again
   every frame.
@@ -265,3 +272,86 @@ title memory on the card; they do not apply over this branch's changes to
 `pull.rs` and `um/residency.rs`), 166 and 257 (the shader translator: every
 shader translates again and every pipeline is prepared again), 216 (see
 above).
+
+## The run of 3 December: the picks, the late fence and the engine settings
+
+One run, 13.3 minutes in the world: the defaults pushed the day before, the
+picks above, and `VICTORY_LATE_FENCE=1 VICTORY_LOW_SHADOWS=1024
+VICTORY_SHADOW_CASCADES=2 VICTORY_LOW_VOLUMETRIC=1
+VICTORY_VOLUMETRIC_QUALITY=2 VICTORY_TREE_QUALITY=2
+VICTORY_WORLD_DIST_SCALE=0.45`. All at once, so nothing here says which of
+them did what. The log has the eleven patches of the engine settings as
+`Done`. These are the defaults of `run.sh` now: the player found the shootout
+the most comfortable it has been.
+
+| Stretch | Draws a frame | Median fps |
+|---|---|---|
+| Start | 1,550 | 39 |
+| Boat and jail | 3,200 to 3,400 | 29 |
+| Shootout | 5,300 to 6,200 | 21 to 24 |
+
+Over the whole run: 25.7 fps of median, 30 fps or more in 20 % of the
+seconds, 4,414 draws a frame. More than half of it is the shootout.
+
+Boat and jail, frame time at the same draws, against the run before it with
+the pushed defaults and without the picks (2.6 minutes):
+
+| Draws a frame | Before | This run |
+|---|---|---|
+| 2,500 to 3,000 | 34.0 ms | 33.2 ms |
+| 3,000 to 3,500 | 35.1 ms | 34.1 ms |
+
+A millisecond is within what one run differs from the next.
+
+The shootout, against the one earlier run that reached those draw counts
+(the Series X profile without the LOD settings, 2 December). Another profile
+and other settings: the difference is not this run's changes alone.
+
+| 4,500 draws a frame or more | Series X, no LOD | This run |
+|---|---|---|
+| fps at 5,000 to 6,000 draws | 22.7 | 22.7 |
+| fps above 6,000 draws | 18.6 | 20.6 |
+| fps of the slowest tenth of the seconds | 15.4 | 17.9 |
+| Frames over 50 ms, a second | 6.5 | 5.0 |
+| Frames over 100 ms, a second | 0.51 | 0.37 |
+
+What the picks showed:
+
+- Pull request 188: the queue's line now says 14,002 slots, 33 waiting for
+  their memory, 15 due.
+- Pull request 164 did not stop the letting go: 6 blocks being emptied all
+  run long, 25,170 MB of host copies let go for room or age in 13.3 minutes
+  (4,804 MB in the 2.6 minutes of the run before).
+- Pull request 258: in the shootout 228 frames a minute of 50 ms or more,
+  148 of 100 ms or more in nine minutes. In more than half of them the wait
+  for the card is 0; preparing (11.5 ms of median) and copies (4.8 ms)
+  account for some 16 of 63 ms, and the line does not say what the rest is.
+  Those frames are not the card's.
+- One warning, once: `a queue still stood at a wait at a present: it was not
+  met`. Not checked against earlier runs; `VICTORY_LATE_FENCE=1` is new.
+
+### One run is not a figure
+
+Frame time at the same draws, every run on the Series S profile with the LOD
+settings:
+
+| Run | Indirect light | 2,500 to 3,000 draws | 3,000 to 3,500 draws |
+|---|---|---|---|
+| 2 Dec, nothing else | estimate (unset) | 29.0 ms | 31.4 ms |
+| 2 Dec, `VICTORY_TEXTURE_MAX_SIZE=512` | estimate (unset) | 33.2 ms | 35.2 ms |
+| 2 Dec, the pushed defaults | `constant:0.8` | 34.0 ms | 35.1 ms |
+| 2 Dec, with `VICTORY_IN_PLACE_ALONE=wrote` | `constant:0.8` | 36.5 ms | 37.2 ms |
+| 3 Dec, this run | `constant:0.8` | 33.2 ms | 34.1 ms |
+
+The 34.5 fps of the table at the top is the first row alone. It is 3 to 5 ms
+a frame faster than every other run, the one with the same indirect light
+among them, and nothing known explains it. The README's figure was that run;
+it says 29 now.
+
+### Open after this run
+
+1. The room kept for render targets (pull request 164 was not enough).
+2. The long frames of the shootout, which are not waits for the card.
+3. Whether the constant costs frame time against the estimate: two runs at
+   one spot with the camera still.
+4. The flicker of trees and grass with one translating thread.

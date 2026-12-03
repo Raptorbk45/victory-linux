@@ -31,6 +31,11 @@ export VICTORY_OUTPUT=1920x1080 VICTORY_FRAME_INTERVAL_MS=0
 export VICTORY_TITLE_CARD_MB=3072 VICTORY_SPLIT=1 VICTORY_PAGES=1
 export VICTORY_LOD_SCALE=0.35 VICTORY_SMALL_CULL=2.5 VICTORY_VEHICLE_LOD_BIAS=0.5
 export VICTORY_AMBIENT=constant:0.8
+# Upstream pull requests 212 and 211 (its "medium" engine settings); an empty
+# value (VICTORY_LOW_SHADOWS=) leaves one at the title's own.
+export VICTORY_LATE_FENCE=1
+export VICTORY_LOW_SHADOWS=1024 VICTORY_SHADOW_CASCADES=2 VICTORY_WORLD_DIST_SCALE=0.45
+export VICTORY_LOW_VOLUMETRIC=1 VICTORY_VOLUMETRIC_QUALITY=2 VICTORY_TREE_QUALITY=2
 mkdir -p "$state/cache" "$state/data" "$state/run" "$state/mesa-cache" "$state/vkd3d-cache"
 export WINEDLLOVERRIDES='mmdevapi=b;d3d12,d3d12core,dxgi=n;d3dcompiler_47=n,b;winemenubuilder.exe=d'
 export VICTORY_GAME_DIR=$(win "$GAME") VICTORY_CACHE_DIR=$(win "$state/cache") VICTORY_DATA_DIR=$(win "$state/data")

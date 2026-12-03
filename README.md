@@ -8,12 +8,14 @@ No game files in here. Bring your own dump.
 
 ## Status (2026-12-03)
 
-**About 34 fps in the boat and jail scenes, 30 fps or more in 89 % of the
-seconds of a four-minute run** — the Series S profile, 720p → 1080p with
-FSR 4, the title's LOD settings lowered, no ray tracing. The boat scene ran
-at about 28 fps on the Series X profile without the LOD settings. The Jason
-shootout has not been measured with these defaults (24.3 fps on the Series X
-profile, 2026-12-02).
+**About 29 fps in the boat and jail scenes and 21 to 24 fps in the Jason
+shootout** with the defaults of `run.sh` — the Series S profile, 720p → 1080p
+with FSR 4, the title's LOD and engine settings lowered, no ray tracing. Runs
+on the Series S profile have gone from 27 to 34.5 fps of median in the boat
+and jail scenes; the 34.5 (30 fps or more in 89 % of its seconds) was one run
+of four minutes that has not come again, and why it was faster is not known.
+The shootout (5,000 to 6,200 draws a frame): 22.7 fps at 5,000 to 6,000
+draws, 20.6 above, 5.0 frames over 50 ms a second.
 
 Tested on: Ryzen 5 5600X (6C/12T), 32 GB DDR4, **Radeon RX 7700 XT**
 (RDNA3, 12 GB), CachyOS (kernel 7.3.4), Hyprland/Wayland, Wine + vkd3d-proton.
@@ -24,7 +26,12 @@ upstream issue #14 fix), the page mover (`VICTORY_PAGES=1`, the title's VRAM
 6), the Series S profile (`CONSOLE=series-s`: a lighter frame) and the title's
 own LOD settings (`VICTORY_LOD_SCALE=0.35`, `VICTORY_SMALL_CULL=2.5`,
 `VICTORY_VEHICLE_LOD_BIAS=0.5`: fewer draws and far fewer long frames). Ray
-tracing off.
+tracing off. Since 3 December also the title's engine settings of upstream
+pull request 211 (shadow map 1024, two cascades, world distance 0.45,
+volumetrics and trees a tier down) and `VICTORY_LATE_FENCE=1`: nothing that
+can be measured in the boat and jail scenes, fewer long frames in the
+shootout than in the one earlier run that reached it (which was on the
+Series X profile, so the two are not told apart).
 
 `run.sh` sets all of it by default now (see "Defaults"). What was measured,
 what was ruled out and what is still open (trees and grass that flicker,
@@ -46,7 +53,7 @@ Saves, caches and logs stay in `local/`.
 
 ## Defaults
 
-`run.sh play` runs with what measured best on the machine above. `run.conf`
+`run.sh play` runs with what played best on the machine above. `run.conf`
 and `VAR=value` arguments replace any of it.
 
 | Default | Why |
@@ -54,9 +61,11 @@ and `VAR=value` arguments replace any of it.
 | `CONSOLE=series-s` | The Series S profile, a lighter frame than Series X (`CONSOLE=series-x` for that one). `VICTORY_FFX_SCALE` is left out on it: the title renders at 2/3 by itself and another scale crashes it (upstream issue #140) |
 | `VICTORY_OUTPUT=1920x1080` | 1080p out, 720p rendered |
 | `VICTORY_BVH_BUILDER=0`, `VICTORY_BVH_HARDWARE=0` | No ray tracing |
-| `VICTORY_AMBIENT=constant:0.8` | A constant in place of the indirect light the title traces rays for. Without ray tracing and without it, faces came out black or green at times; the one run that had it showed none (it had `VICTORY_IN_PLACE_ALONE=wrote` too, so which of the two did it is not told apart). `VICTORY_AMBIENT=1` is the estimate worked out from the frame, not tried here |
+| `VICTORY_AMBIENT=constant:0.8` | A constant in place of the indirect light the title traces rays for. Unset, the program puts its own estimate from the frame there at 0.8 (`VICTORY_AMBIENT=0.8` for that one, `0` for the title's own output). The one run where faces did not come out black or green at times had the constant (and `VICTORY_IN_PLACE_ALONE=wrote`; the two are not told apart). The runs with the constant were 3 to 5 ms a frame slower at the same draws than the fastest run with the estimate, and no slower than the other run with the estimate: whether the constant costs frame time is not measured |
 | `VICTORY_TITLE_CARD_MB=3072`, `VICTORY_SPLIT=1`, `VICTORY_PAGES=1` | The split and the page mover, sized for a 12 GiB card |
 | `VICTORY_LOD_SCALE=0.35`, `VICTORY_SMALL_CULL=2.5`, `VICTORY_VEHICLE_LOD_BIAS=0.5` | The title's LOD settings: fewer draws, more pop-in (`1`, `1` and `0` are the title's own) |
+| `VICTORY_LOW_SHADOWS=1024`, `VICTORY_SHADOW_CASCADES=2`, `VICTORY_WORLD_DIST_SCALE=0.45`, `VICTORY_LOW_VOLUMETRIC=1`, `VICTORY_VOLUMETRIC_QUALITY=2`, `VICTORY_TREE_QUALITY=2` | The title's engine settings, the "medium" of upstream pull request 211: a smaller shadow map, two shadow cascades of four, nearer LOD distances, lighter volumetrics and trees. An empty value (`VICTORY_LOW_SHADOWS=`) leaves one at the title's own |
+| `VICTORY_LATE_FENCE=1` | Upstream pull request 212 (`0` turns it off) |
 | `VICTORY_FRAME_INTERVAL_MS=0` | No frame limit of ours (`33.333` for a steady 30) |
 
 The runs measured also had, in the title's own `settings.xml`
@@ -127,8 +136,8 @@ Settings go after the mode, or in `run.conf`:
 | `VICTORY_QUIET_WAITS=none` | A measurement: every wait of the title is left out, whatever it waits for. The picture breaks |
 | `VICTORY_WAIT_CENSUS=1` | With `VICTORY_QUIET_WAITS=count`: every 10 s a `wait census` line, the title's waits by the programs recorded before and after them |
 | `VICTORY_SKIP_FAMILIES_FILE=<file>` | A measurement: the file holds beginnings of the title's program names (`CS_RaytracingResolve`, `MS_VS_CascadeShadows`) between commas or lines; it is read again every second and the draws and dispatches of the pipelines named so are left out meanwhile. For telling what each family costs a frame with the game running and the camera still |
-| `VICTORY_LATE_FENCE=1` | A queue that waits for a fence whose signal is already in the host queue's line goes behind it instead of waiting for the card to run it (upstream pull request 212: 1 % low 16-17 to 19.7 fps on an RX 7800 XT). Not measured here. Off by default |
-| `VICTORY_LOW_SHADOWS=1024` | The shadow map's size: 512, 768, 1024, 1280, 1536 or 2048. This row and the seven below are the title's own settings patched at load (upstream pull request 211), off by default, not measured here |
+| `VICTORY_LATE_FENCE=1` | A queue that waits for a fence whose signal is already in the host queue's line goes behind it instead of waiting for the card to run it (upstream pull request 212: 1 % low 16-17 to 19.7 fps on an RX 7800 XT). Off by default |
+| `VICTORY_LOW_SHADOWS=1024` | The shadow map's size: 512, 768, 1024, 1280, 1536 or 2048. This row and the seven below are the title's own settings patched at load (upstream pull request 211), off by default |
 | `VICTORY_SHADOW_CASCADES=2` | Shadow cascades in use, 1 to 3 (the title's 4) |
 | `VICTORY_SHADOW_DIST=low` | The extended and four-cascade shadow distances at zero |
 | `VICTORY_GRASS_SHADOWS=0`, `VICTORY_SHADOW_EXTRAS=0` | No grass shadows; no alpha-tinted and particle shadows |
