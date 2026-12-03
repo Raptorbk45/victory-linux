@@ -33,6 +33,11 @@ can be measured in the boat and jail scenes, fewer long frames in the
 shootout than in the one earlier run that reached it (which was on the
 Series X profile, so the two are not told apart).
 
+Where the ceiling is: the shaders as they run on the card have 3 to 4 times
+the instructions of the console's originals (a median of 3.84 over the 73
+most used in a frame, 2.89 over their pixel shaders):
+`docs/shader-cost-2026-12-03.md`.
+
 `run.sh` sets all of it by default now (see "Defaults"). What was measured,
 what was ruled out and what is still open (trees and grass that flicker,
 host copies of textures let go with room on the card):

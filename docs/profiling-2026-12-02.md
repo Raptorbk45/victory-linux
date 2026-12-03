@@ -404,3 +404,12 @@ sweep's idle times (2 to 4 s) are too short; if few, the letting go is the
 title's own streaming and there is nothing to win there. The warning
 `a queue still stood at a wait at a present: it was not met` came once
 again.
+
+## Added on 3 December: what translation costs in shader code
+
+"Where this stands" says it is not measured whether the translated shaders
+are what makes each piece dear. The length of the code is measured now:
+`docs/shader-cost-2026-12-03.md`. The final code on the card is 3 to 4 times
+the console's in instructions (main geometry 3.9, shadows 3.6, characters'
+compute 2.2, pixel shaders 2.9). The hair program's "2.2 times" above was
+the count out of the translator; its final code is 1.8 to 2.0 times.
