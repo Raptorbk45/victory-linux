@@ -136,6 +136,77 @@ The full reference, including ranges, defaults and diagnostics-only switches, is
 in [docs/SETTINGS.md](docs/SETTINGS.md). `run.conf.default` is the source for
 the menu: its sections, names and descriptions.
 
+## This fork
+
+This branch is upstream's `main` with the work of this fork on top: the
+split of title memory between RAM and the card, the pipeline queue at the
+bind, the list translation's fast paths, the release of the render targets'
+room, and the measurements behind them. `run.sh` starts with this fork's
+defaults (below). Tested on a Ryzen 5 5600X (6C/12T), 32 GB DDR4, Radeon RX
+7700 XT (RDNA3, 12 GB), CachyOS.
+
+What was measured and what is still open:
+
+- [docs/profiling-2026-12-02.md](docs/profiling-2026-12-02.md): the runs of
+  2 and 3 December 2026, what each default gave, what was ruled out.
+- [docs/shader-cost-2026-12-03.md](docs/shader-cost-2026-12-03.md): the
+  shaders as they run on the card have 3 to 4 times the instructions of the
+  console's originals.
+- [docs/shader-why-2026-12-03.md](docs/shader-why-2026-12-03.md): where the
+  extra instructions come from.
+
+## Defaults
+
+`run.sh` sets these before the preset, `run.conf` (which the in-game menu
+edits) and `VAR=value` arguments, so any of those replaces them. The menu
+shows `run.conf.default`'s values as the defaults, not these.
+
+| Default | Why |
+|---------|-----|
+| `CONSOLE=series-s` | The Series S profile, a lighter frame than Series X (`CONSOLE=series-x` for that one). `VICTORY_FFX_SCALE` is left out on it: the title renders at 2/3 by itself and another scale crashes it (upstream issue #140) |
+| `VICTORY_OUTPUT=1920x1080` | 1080p out, 720p rendered |
+| `VICTORY_FSR_HOST=1`, `VICTORY_UPSCALER=7` | Only with `./setup.sh fsr4` done: the PC's FSR 4 serves the title's own FidelityFX (720p to 1080p on Series S). Without it, upstream's default holds: the title's own upscaler (6) on Series S |
+| `VICTORY_BVH_BUILDER=0`, `VICTORY_BVH_HARDWARE=0` | No ray tracing |
+| `VICTORY_AMBIENT=constant:0.8` | A constant in place of the indirect light the title traces rays for. Unset, the program puts its own estimate from the frame there at 0.8 (`VICTORY_AMBIENT=0.8` for that one, `0` for the title's own output) |
+| `VICTORY_SPLIT=1`, `VICTORY_PAGES=1` | The split and the page mover |
+| `VICTORY_TITLE_CARD_MB` by the card | A quarter of the card's memory (3,072 MiB on a 12 GiB card, where it was measured), or the card less 12 GiB where that is more. Not set on a card under 10 GiB: the program's own rule, 1 GiB, holds there |
+| `VICTORY_LOD_SCALE=0.35`, `VICTORY_SMALL_CULL=2.5`, `VICTORY_VEHICLE_LOD_BIAS=0.5` | The title's LOD settings: fewer draws, more pop-in (`1`, `1` and `0` are the title's own) |
+| `VICTORY_LOW_SHADOWS=1024`, `VICTORY_SHADOW_CASCADES=2`, `VICTORY_WORLD_DIST_SCALE=0.45`, `VICTORY_LOW_VOLUMETRIC=1`, `VICTORY_VOLUMETRIC_QUALITY=2`, `VICTORY_TREE_QUALITY=2` | The title's engine settings, the "medium" of upstream pull request 211. An empty value (`VICTORY_LOW_SHADOWS=`) leaves one at the title's own |
+| `VICTORY_LATE_FENCE=1` | Upstream pull request 212 (`0` turns it off) |
+| `VICTORY_RESERVE_RELEASE=1` | The room kept for render targets goes back to textures 20 s into the world: some 1.9 GB more of textures on a 12 GiB card with the Series S profile, fewer long frames in the shootout (`0` turns it off) |
+| `VICTORY_FRAME_INTERVAL_MS=0` | No frame wait of ours (`33.333` for a steady 30; empty or `title` for the title's interval, upstream's default) |
+
+A preset (`VICTORY_PRESET`) sets several of these rows again (LOD, engine
+settings, ray tracing) when chosen.
+
+### This fork's settings
+
+Off, or at the old value, unless said otherwise.
+
+| Setting | Effect |
+|---------|--------|
+| `VICTORY_TITLE_CARD_MB=3072` | The card's memory title memory may take, in MiB (default: the card less 12 GiB, at least 1 GiB; `run.sh` sets it by the card's size) |
+| `VICTORY_SPLIT=1` | With page moving: no pool starts on the card whole, only pages the card reads go up |
+| `VICTORY_WC_PARTS=1` | With page moving: pages the title has only in write-combined parts of its reservations (its constant ring) go to the card as the card reads them. The `page residency` line says how many MB they are and how many are on the card |
+| `VICTORY_UM_CENSUS=1` | A census line every 10 s: each pool's pages by who reaches them (card, title, us) |
+| `VICTORY_CARD_PULL_BUSY_KB=1024` | While the card is busy with the game's lists, its own copies read back only reads of this many KiB or more and the CPU reads the rest (default 1024; `32`: as before) |
+| `VICTORY_CARD_PULL_WAIT_MS=2000` | How long a read waits for one of the card's own copies, per 4 MiB, before the CPU takes over for the rest of the run (default 2000, 10 to 10000) |
+| `VICTORY_PIPELINE_KICK=0` | A pipeline met for the first time starts at its first draw, not when the title binds it in a list it is recording (on by default) |
+| `VICTORY_PIPELINE_BOOST=0` | The workers make a pipeline the frame waits for at their lowest priority (on by default) |
+| `VICTORY_PIPELINE_WAIT_MS=500` | How long a frame's draws wait for pipelines met for the first time before they are dropped until made (default 500). Lower: shorter hitches, and what is new appears some frames late |
+| `VICTORY_THIN_THREADS=8` | The translating threads, 1 to 64 (default: one per logical processor, 12 at most; 12 measured best on the 5600X) |
+| `VICTORY_DSTORAGE_PRIORITY=0` | The streaming threads' priority, -2 to 2 (default -1). Their count is upstream's `VICTORY_DSTORAGE_WORKERS` |
+| `VICTORY_RESERVE_RELEASE=1` | The room kept for render targets (3 GiB less what they hold) goes back to textures once the world has been drawn for 20 s and the targets have not grown for 20 s, for good (upstream pull request 216, its first switch) |
+| `VICTORY_TEXTURE_MAX_SIZE=2048` | The largest side a streamed texture's copy on the card keeps while the card has room (default 1024; `0`: only the 92 % and 97 % VRAM tiers) |
+| `VICTORY_WC_KEEP_STORES=0` | Pages the CPU wrote go up whole, over what shaders wrote there (default on: only the dwords the title changed) |
+| `VICTORY_COPY_WAIT=narrow` | The waits around copies at their place name only the stages and accesses of buffers, not everything |
+| `VICTORY_QUIET_WAITS=count` | The title's waits that have nothing to wait for. `count`: only counted, in a `quiet waits` line each second. `idle`: left out when no work of the stages they name was recorded since the list's last wait for them. `read`: also when they wait only for earlier shader stores, nothing stored since, and only reads follow. `1`: also when writes follow. `none`: a measurement, every wait left out (the picture breaks) |
+| `VICTORY_WAIT_CENSUS=1` | With `VICTORY_QUIET_WAITS=count`: every 10 s a `wait census` line, the title's waits by the programs recorded before and after them |
+| `VICTORY_SKIP_FAMILIES_FILE=<file>` | A measurement: beginnings of program names (`CS_RaytracingResolve`, `MS_VS_CascadeShadows`) between commas or lines; read again every second, the draws and dispatches of those pipelines are left out meanwhile |
+| `VICTORY_IN_PLACE_ALONE=wrote` | An indirect draw or dispatch with its arguments in place lets go of the open batch of clamped arguments when a shader that writes buffers was recorded after it (upstream pull request 121). `1`: no batch at all for them. It cost 3 to 6 ms a frame here |
+| `VICTORY_STRANDS_HEAT=1` | The two buffers the hair program (`CS_InterpolateStrands`) picks from the view heap are heated, so their pages go to the card |
+| `VICTORY_QUEUE_STATS=1` | Counters by queue kind in the log (with `VICTORY_PASS_SAMPLE=1`: the card's time by the title list's kind) |
+
 ## Presets
 
 Preset files are in `presets/`. Select one with `VICTORY_PRESET` or in the `F1`
