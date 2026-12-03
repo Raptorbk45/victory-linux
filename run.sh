@@ -52,9 +52,13 @@ else
   exe="$EXE"
 fi
 if [ ! -f "$exe" ] || [ ! -f "$VK_DRIVER_FILES" ]; then echo "not built yet: run $root/setup.sh"; exit 1; fi
+vram_mb=0
 for dev in /sys/bus/pci/devices/*; do
   if [ "$(cat "$dev/vendor")" = 0x1002 ] && [[ $(cat "$dev/class") = 0x03* ]]; then
     echo on | sudo -n tee "$dev/power/control" >/dev/null 2>&1
+    v=$(cat "$dev/mem_info_vram_total" 2>/dev/null)
+    v=$(( ${v:-0} >> 20 ))
+    if (( v > vram_mb )); then vram_mb=$v; fi
   fi
 done
 for k in $(env | grep -o '^VICTORY_[A-Z0-9_]*'); do unset "$k"; done
@@ -79,6 +83,40 @@ if [ -f "$root/local/menu.conf" ]; then
   echo "Moved the menu's settings from local/menu.conf into run.conf."
 fi
 export VICTORY_BVH_BUILDER=1 VICTORY_BVH_IN_PLACE=1
+# This fork's defaults: what measured best on a Ryzen 5 5600X with a Radeon
+# RX 7700 XT of 12 GiB (README, "Defaults"; docs/profiling-2026-12-02.md).
+# A preset, run.conf (the in-game menu writes there) and VAR=value arguments
+# come after and replace any of them. The menu shows run.conf.default's
+# values as defaults, not these.
+export CONSOLE=${CONSOLE:-series-s}
+export VICTORY_BVH_BUILDER=0 VICTORY_BVH_HARDWARE=0
+export VICTORY_OUTPUT=1920x1080 VICTORY_FRAME_INTERVAL_MS=0
+export VICTORY_SPLIT=1 VICTORY_PAGES=1
+# The card's memory title memory may take: a quarter of the card (3,072 MiB on
+# the 12 GiB card this was measured on), or the card less 12 GiB where that
+# is more. A card under 10 GiB, or one whose size is not found, is left to
+# the program's own rule (the card less 12 GiB, 1 GiB at least).
+if (( vram_mb >= 10240 )); then
+  quarter=$(( (vram_mb / 4 + 128) / 256 * 256 ))
+  less=$(( vram_mb - 12288 ))
+  export VICTORY_TITLE_CARD_MB=$(( less > quarter ? less : quarter ))
+fi
+export VICTORY_LOD_SCALE=0.35 VICTORY_SMALL_CULL=2.5 VICTORY_VEHICLE_LOD_BIAS=0.5
+export VICTORY_AMBIENT=constant:0.8
+# Upstream pull requests 212 and 211 (its "medium" engine settings); an empty
+# value (VICTORY_LOW_SHADOWS=) leaves one at the title's own.
+export VICTORY_LATE_FENCE=1
+export VICTORY_LOW_SHADOWS=1024 VICTORY_SHADOW_CASCADES=2 VICTORY_WORLD_DIST_SCALE=0.45
+export VICTORY_LOW_VOLUMETRIC=1 VICTORY_VOLUMETRIC_QUALITY=2 VICTORY_TREE_QUALITY=2
+# The room kept for render targets goes back to textures (the Series S
+# profile's targets never reach the size that gives it back otherwise).
+export VICTORY_RESERVE_RELEASE=1
+# With ./setup.sh fsr4: the PC's FSR 4 serves the title's own FidelityFX
+# (Series S: 720p -> 1080p), as measured; without it the Series S profile
+# keeps the title's own upscaler (6), upstream's default.
+if [ -f "$root/deps/fsr4/amd_fidelityfx_upscaler_dx12.dll" ]; then
+  export VICTORY_FSR_HOST=1 VICTORY_UPSCALER=7
+fi
 # A preset is a base below run.conf and the command line.
 preset=
 if [ -f "$root/run.conf" ]; then
@@ -124,6 +162,12 @@ if [ -f "$root/run.conf" ]; then
 fi
 export VICTORY_MENU_FILE=$(win "$root/run.conf") VICTORY_MENU_STATE=$(win "$root/local") VICTORY_MENU_DEFS=$(win "$root/run.conf.default")
 for kv in "$@"; do case "$kv" in *=*) export "$kv";; esac; done
+# On the Series S profile the title's upscaler renders at 2/3 by itself, and
+# another VICTORY_FFX_SCALE crashes it some 50 s in (upstream issue #140).
+if [ "${CONSOLE:-series-x}" = series-s ] && [ -n "${VICTORY_FFX_SCALE+x}" ]; then
+  echo "note: VICTORY_FFX_SCALE=${VICTORY_FFX_SCALE} is left out on the Series S profile (the title renders at 2/3 by itself)"
+  unset VICTORY_FFX_SCALE
+fi
 # A benchmark run (VICTORY_BENCH=rt|nort): PortWatch's settings over the
 # user's for this run only.
 bench=
