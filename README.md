@@ -154,6 +154,10 @@ defaults (below). Tested on a Ryzen 5 5600X (6C/12T), 32 GB DDR4, Radeon RX
 
 What was measured and what is still open:
 
+- [docs/drops-2026-12-04.md](docs/drops-2026-12-04.md): the drops in
+  cinematics come with the title's streaming bursts; the submitting thread
+  and the card take turns; the page mappings' share and the switches that
+  cut it.
 - [docs/storage-2026-12-04.md](docs/storage-2026-12-04.md): the game on a
   SATA SSD held the streaming back; on NVMe, 8 to 16 % more frame rate at
   the same draws and the pop-in mostly gone.

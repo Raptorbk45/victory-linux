@@ -1,0 +1,268 @@
+diff --git a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c
+index 0bde52c..94fa3cf 100644
+--- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c
++++ b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c
+@@ -17,6 +17,7 @@
+ #include <errno.h>
+ #include <inttypes.h>
+ #include <pthread.h>
++#include <time.h>
+ #include <unistd.h>
+ #include <xf86drm.h>
+ #include "drm-uapi/amdgpu_drm.h"
+@@ -33,6 +34,89 @@
+ 
+ static void radv_amdgpu_winsys_bo_destroy(struct radeon_winsys *_ws, struct radeon_winsys_bo *_bo);
+ 
++static uint64_t radv_amdgpu_um_stats[RADV_AMDGPU_UM_STATS_COUNT];
++
++bool
++radv_amdgpu_um_stats_on(void)
++{
++   static int on = -1;
++   if (on < 0) {
++      const char *v = getenv("RADV_UM_STATS");
++      on = v && !strcmp(v, "1");
++   }
++   return on > 0;
++}
++
++void
++radv_amdgpu_um_stats_add(unsigned index, uint64_t value)
++{
++   p_atomic_add(&radv_amdgpu_um_stats[index], value);
++}
++
++void
++radv_amdgpu_um_stats_max(unsigned index, uint64_t value)
++{
++   uint64_t seen = p_atomic_read(&radv_amdgpu_um_stats[index]);
++   while (value > seen) {
++      uint64_t was = p_atomic_cmpxchg(&radv_amdgpu_um_stats[index], seen, value);
++      if (was == seen)
++         break;
++      seen = was;
++   }
++}
++
++void
++radv_amdgpu_um_stats_time(unsigned sum, unsigned max, int64_t start)
++{
++   const uint64_t ns = os_time_get_nano() - start;
++   radv_amdgpu_um_stats_add(sum, ns);
++   radv_amdgpu_um_stats_max(max, ns);
++}
++
++void
++radv_amdgpu_um_stats_print(void)
++{
++   const uint64_t now = os_time_get_nano();
++   uint64_t last = p_atomic_read(&radv_amdgpu_um_stats[RADV_AMDGPU_UM_STAT_LAST_PRINT]);
++   if (!last) {
++      p_atomic_cmpxchg(&radv_amdgpu_um_stats[RADV_AMDGPU_UM_STAT_LAST_PRINT], 0, now);
++      return;
++   }
++   if (now - last < 1000000000ull ||
++       p_atomic_cmpxchg(&radv_amdgpu_um_stats[RADV_AMDGPU_UM_STAT_LAST_PRINT], last, now) != last)
++      return;
++   uint64_t s[RADV_AMDGPU_UM_STATS_COUNT];
++   for (unsigned i = 0; i < RADV_AMDGPU_UM_STAT_LAST_PRINT; i++)
++      s[i] = p_atomic_xchg(&radv_amdgpu_um_stats[i], 0);
++   struct timespec utc;
++   clock_gettime(CLOCK_REALTIME, &utc);
++   fprintf(stderr,
++           "radv/amdgpu: um_stats utc=%lld.%06ld submits=%" PRIu64 " submit_ms=%.2f submit_max_ms=%.2f"
++           " flush_ms=%.2f flush_max_ms=%.2f lock_ms=%.2f lock_max_ms=%.2f ioctl_ms=%.2f ioctl_max_ms=%.2f"
++           " va_ops=%" PRIu64 " va_ms=%.2f va_mb=%.1f bo_list_max=%" PRIu64
++           " flush_wait_ms=%.2f flush_wait_max_ms=%.2f delayed=%" PRIu64 "\n",
++           (long long)utc.tv_sec, utc.tv_nsec / 1000, s[RADV_AMDGPU_UM_STAT_SUBMITS],
++           s[RADV_AMDGPU_UM_STAT_SUBMIT_NS] / 1e6, s[RADV_AMDGPU_UM_STAT_SUBMIT_MAX_NS] / 1e6,
++           s[RADV_AMDGPU_UM_STAT_FLUSH_NS] / 1e6, s[RADV_AMDGPU_UM_STAT_FLUSH_MAX_NS] / 1e6,
++           s[RADV_AMDGPU_UM_STAT_LOCK_NS] / 1e6, s[RADV_AMDGPU_UM_STAT_LOCK_MAX_NS] / 1e6,
++           s[RADV_AMDGPU_UM_STAT_IOCTL_NS] / 1e6, s[RADV_AMDGPU_UM_STAT_IOCTL_MAX_NS] / 1e6,
++           s[RADV_AMDGPU_UM_STAT_VA_OPS], s[RADV_AMDGPU_UM_STAT_VA_NS] / 1e6,
++           s[RADV_AMDGPU_UM_STAT_VA_BYTES] / 1048576.0, s[RADV_AMDGPU_UM_STAT_BO_LIST_MAX],
++           s[RADV_AMDGPU_UM_STAT_FLUSH_WAIT_NS] / 1e6, s[RADV_AMDGPU_UM_STAT_FLUSH_WAIT_MAX_NS] / 1e6,
++           s[RADV_AMDGPU_UM_STAT_DELAYED_OPS]);
++}
++
++static uint64_t
++radv_amdgpu_um_va_delay(void)
++{
++   static int on = -1;
++   if (on < 0) {
++      const char *v = getenv("RADV_UM_DELAY_VA");
++      on = v && !strcmp(v, "1");
++   }
++   return on > 0 ? AMDGPU_VM_DELAY_UPDATE : 0;
++}
++
+ static int
+ radv_amdgpu_bo_va_op(struct radv_amdgpu_winsys *ws, uint32_t bo_handle, uint64_t offset, uint64_t size, uint64_t addr,
+                      uint32_t bo_flags, uint64_t internal_flags, uint32_t ops)
+@@ -50,6 +134,8 @@ radv_amdgpu_bo_va_op(struct radv_amdgpu_winsys *ws, uint32_t bo_handle, uint64_t
+          flags |= AMDGPU_VM_PAGE_WRITEABLE;
+    }
+ 
++   flags |= internal_flags & AMDGPU_VM_DELAY_UPDATE;
++
+    size = align64(size, getpagesize());
+ 
+    if (bo_flags & RADEON_FLAG_VM_UPDATE_WAIT) {
+@@ -77,7 +163,15 @@ radv_amdgpu_bo_va_op(struct radv_amdgpu_winsys *ws, uint32_t bo_handle, uint64_t
+                                           DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL | DRM_SYNCOBJ_WAIT_FLAGS_WAIT_FOR_SUBMIT,
+                                           NULL);
+    } else {
++      const int64_t va_start = radv_amdgpu_um_stats_on() ? os_time_get_nano() : 0;
+       r = ac_drm_bo_va_op_raw(ws->dev, bo_handle, offset, size, addr, flags, ops);
++      if (va_start) {
++         radv_amdgpu_um_stats_add(RADV_AMDGPU_UM_STAT_VA_OPS, 1);
++         if (flags & AMDGPU_VM_DELAY_UPDATE)
++            radv_amdgpu_um_stats_add(RADV_AMDGPU_UM_STAT_DELAYED_OPS, 1);
++         radv_amdgpu_um_stats_add(RADV_AMDGPU_UM_STAT_VA_NS, os_time_get_nano() - va_start);
++         radv_amdgpu_um_stats_add(RADV_AMDGPU_UM_STAT_VA_BYTES, size);
++      }
+    }
+ 
+    return r;
+@@ -660,7 +754,7 @@ radv_amdgpu_um_mirror_zero(struct radv_amdgpu_winsys *ws, struct radv_amdgpu_um
+       const uint64_t within = offset % RADV_AMDGPU_UM_ZERO_SIZE;
+       const uint64_t chunk = MIN2(size, RADV_AMDGPU_UM_ZERO_SIZE - within);
+       int r = radv_amdgpu_bo_va_op(ws, zero_handle, within, chunk, base_va + offset, RADEON_FLAG_READ_ONLY,
+-                                   0, ops);
++                                   ops == AMDGPU_VA_OP_REPLACE ? radv_amdgpu_um_va_delay() : 0, ops);
+       if (r)
+          return r;
+ 
+@@ -676,8 +770,8 @@ radv_amdgpu_um_bo_va(struct radv_amdgpu_winsys *ws, struct radv_amdgpu_winsys_bo
+                      uint64_t size, uint64_t va)
+ {
+    if (!bo->um_paged)
+-      return radv_amdgpu_bo_va_op(ws, bo->bo_handle, bo_offset, size, va, bo->flags & RADEON_FLAG_GL2_BYPASS, 0,
+-                                  AMDGPU_VA_OP_REPLACE);
++      return radv_amdgpu_bo_va_op(ws, bo->bo_handle, bo_offset, size, va, bo->flags & RADEON_FLAG_GL2_BYPASS,
++                                  radv_amdgpu_um_va_delay(), AMDGPU_VA_OP_REPLACE);
+ 
+    const uint64_t grain = 1ull << bo->um_grain;
+    int result = 0;
+@@ -685,7 +779,8 @@ radv_amdgpu_um_bo_va(struct radv_amdgpu_winsys *ws, struct radv_amdgpu_winsys_bo
+       const uint64_t page = (bo_offset + done) >> bo->um_grain;
+       const uint64_t within = (bo_offset + done) & (grain - 1);
+       const uint64_t n = MIN2(size - done, grain - within);
+-      int r = radv_amdgpu_bo_va_op(ws, bo->um_page_handles[page], within, n, va + done, 0, 0, AMDGPU_VA_OP_REPLACE);
++      int r = radv_amdgpu_bo_va_op(ws, bo->um_page_handles[page], within, n, va + done, 0, radv_amdgpu_um_va_delay(),
++                                   AMDGPU_VA_OP_REPLACE);
+       if (r)
+          result = r;
+       done += n;
+@@ -1091,7 +1186,10 @@ radv_amdgpu_um_flush(struct radv_amdgpu_winsys *ws)
+    if (!um || !p_atomic_read(&um->dirty_count))
+       return;
+ 
++   const int64_t wait_start = radv_amdgpu_um_stats_on() ? os_time_get_nano() : 0;
+    simple_mtx_lock(&um->lock);
++   if (wait_start)
++      radv_amdgpu_um_stats_time(RADV_AMDGPU_UM_STAT_FLUSH_WAIT_NS, RADV_AMDGPU_UM_STAT_FLUSH_WAIT_MAX_NS, wait_start);
+    radv_amdgpu_um_flush_locked(ws, um);
+    if (um->keep) {
+       const int64_t now = os_time_get_nano();
+diff --git a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.h b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.h
+index 315f768..773dd2c 100644
+--- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.h
++++ b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.h
+@@ -74,4 +74,31 @@ unsigned radv_amdgpu_um_copy_bos(struct radv_amdgpu_winsys *ws, struct drm_amdgp
+ void radv_amdgpu_um_release(struct radv_amdgpu_winsys *ws);
+ void radv_amdgpu_um_flush(struct radv_amdgpu_winsys *ws);
+ 
++enum {
++   RADV_AMDGPU_UM_STAT_SUBMITS,
++   RADV_AMDGPU_UM_STAT_SUBMIT_NS,
++   RADV_AMDGPU_UM_STAT_SUBMIT_MAX_NS,
++   RADV_AMDGPU_UM_STAT_FLUSH_NS,
++   RADV_AMDGPU_UM_STAT_FLUSH_MAX_NS,
++   RADV_AMDGPU_UM_STAT_LOCK_NS,
++   RADV_AMDGPU_UM_STAT_LOCK_MAX_NS,
++   RADV_AMDGPU_UM_STAT_IOCTL_NS,
++   RADV_AMDGPU_UM_STAT_IOCTL_MAX_NS,
++   RADV_AMDGPU_UM_STAT_VA_OPS,
++   RADV_AMDGPU_UM_STAT_VA_NS,
++   RADV_AMDGPU_UM_STAT_VA_BYTES,
++   RADV_AMDGPU_UM_STAT_BO_LIST_MAX,
++   RADV_AMDGPU_UM_STAT_FLUSH_WAIT_NS,
++   RADV_AMDGPU_UM_STAT_FLUSH_WAIT_MAX_NS,
++   RADV_AMDGPU_UM_STAT_DELAYED_OPS,
++   RADV_AMDGPU_UM_STAT_LAST_PRINT,
++   RADV_AMDGPU_UM_STATS_COUNT,
++};
++
++bool radv_amdgpu_um_stats_on(void);
++void radv_amdgpu_um_stats_add(unsigned index, uint64_t value);
++void radv_amdgpu_um_stats_max(unsigned index, uint64_t value);
++void radv_amdgpu_um_stats_time(unsigned sum, unsigned max, int64_t start);
++void radv_amdgpu_um_stats_print(void);
++
+ #endif /* RADV_AMDGPU_BO_H */
+diff --git a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_cs.c b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_cs.c
+index 207b753..6f01f26 100644
+--- a/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_cs.c
++++ b/src/amd/vulkan/winsys/amdgpu/radv_amdgpu_cs.c
+@@ -1047,8 +1047,12 @@ radv_amdgpu_winsys_cs_submit_internal(struct radv_amdgpu_ctx *ctx, int queue_idx
+    unsigned num_handles = 0;
+ 
+    u_rwlock_rdlock(&ws->global_bo_list.lock);
+-   if (ws->um)
++   if (ws->um) {
++      const int64_t lock_start = radv_amdgpu_um_stats_on() ? os_time_get_nano() : 0;
+       u_rwlock_rdlock(&ws->um->bo_lock);
++      if (lock_start)
++         radv_amdgpu_um_stats_time(RADV_AMDGPU_UM_STAT_LOCK_NS, RADV_AMDGPU_UM_STAT_LOCK_MAX_NS, lock_start);
++   }
+ 
+    result = radv_amdgpu_get_bo_list(ws, &cs_array[0], cs_count, initial_preamble_cs, initial_preamble_count,
+                                     continue_preamble_cs, continue_preamble_count, postamble_cs, postamble_count,
+@@ -1170,7 +1174,12 @@ radv_amdgpu_winsys_cs_submit_internal(struct radv_amdgpu_ctx *ctx, int queue_idx
+ 
+       /* Submit the CS. */
+       request.number_of_ibs = num_submitted_ibs;
++      const int64_t ioctl_start = radv_amdgpu_um_stats_on() ? os_time_get_nano() : 0;
+       result = radv_amdgpu_cs_submit(ctx, &request, sem_info);
++      if (ioctl_start) {
++         radv_amdgpu_um_stats_time(RADV_AMDGPU_UM_STAT_IOCTL_NS, RADV_AMDGPU_UM_STAT_IOCTL_MAX_NS, ioctl_start);
++         radv_amdgpu_um_stats_max(RADV_AMDGPU_UM_STAT_BO_LIST_MAX, num_handles);
++      }
+       if (result != VK_SUCCESS)
+          goto fail;
+    }
+@@ -1282,6 +1291,7 @@ radv_amdgpu_winsys_cs_submit(struct radeon_winsys_ctx *_ctx, const struct radv_w
+    struct radv_amdgpu_winsys *ws = ctx->ws;
+    VkResult result;
+    unsigned wait_idx = 0, signal_idx = 0;
++   const int64_t submit_start = radv_amdgpu_um_stats_on() ? os_time_get_nano() : 0;
+ 
+    STACK_ARRAY(uint64_t, wait_points, wait_count);
+    STACK_ARRAY(uint32_t, wait_syncobj, wait_count);
+@@ -1293,7 +1303,10 @@ radv_amdgpu_winsys_cs_submit(struct radeon_winsys_ctx *_ctx, const struct radv_w
+       goto out;
+    }
+ 
++   const int64_t flush_start = submit_start ? os_time_get_nano() : 0;
+    radv_amdgpu_um_flush(ws);
++   if (flush_start)
++      radv_amdgpu_um_stats_time(RADV_AMDGPU_UM_STAT_FLUSH_NS, RADV_AMDGPU_UM_STAT_FLUSH_MAX_NS, flush_start);
+ 
+    for (uint32_t i = 0; i < wait_count; ++i) {
+       if (waits[i].sync->type == &vk_sync_dummy_type)
+@@ -1350,6 +1363,13 @@ radv_amdgpu_winsys_cs_submit(struct radeon_winsys_ctx *_ctx, const struct radv_w
+    }
+ 
+ out:
++   if (radv_amdgpu_um_stats_on()) {
++      if (submit_start) {
++         radv_amdgpu_um_stats_add(RADV_AMDGPU_UM_STAT_SUBMITS, 1);
++         radv_amdgpu_um_stats_time(RADV_AMDGPU_UM_STAT_SUBMIT_NS, RADV_AMDGPU_UM_STAT_SUBMIT_MAX_NS, submit_start);
++      }
++      radv_amdgpu_um_stats_print();
++   }
+    STACK_ARRAY_FINISH(wait_points);
+    STACK_ARRAY_FINISH(wait_syncobj);
+    STACK_ARRAY_FINISH(signal_points);
