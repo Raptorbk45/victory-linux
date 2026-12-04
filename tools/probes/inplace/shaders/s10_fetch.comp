@@ -1,0 +1,13 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform usampler2D img;
+layout(std430, binding = 1) writeonly buffer Out { uint o[]; };
+layout(push_constant) uniform P { uint w; uint h; uint mip; uint words; uint base; } p;
+void main() {
+    uvec2 c = gl_GlobalInvocationID.xy;
+    if (c.x >= p.w || c.y >= p.h) return;
+    uvec4 v = texelFetch(img, ivec2(c), int(p.mip));
+    uint at = p.base + (c.y * p.w + c.x) * p.words;
+    o[at] = v.x; o[at + 1u] = v.y;
+    if (p.words == 4u) { o[at + 2u] = v.z; o[at + 3u] = v.w; }
+}

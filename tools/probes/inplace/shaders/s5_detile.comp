@@ -1,0 +1,29 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, binding = 0) readonly buffer Src { uint s[]; };
+layout(std430, binding = 1) writeonly buffer Dst { uint d[]; };
+layout(std140, binding = 2) uniform Masks { uvec4 xm[4]; uvec4 ym[4]; } m;
+layout(push_constant) uniform P {
+    uint w; uint h;
+    uint mip_offset;
+    uint blocks_per_row;
+    uint tail_x; uint tail_y;
+    uint bw_log2; uint bh_log2;
+    uint block_log2;
+    uint words;
+    uint dst_base;
+} p;
+uint fx(uint v) { uint r = 0u; for (uint b = 0u; b < p.bw_log2; b++) if (((v >> b) & 1u) != 0u) r ^= m.xm[b >> 2][b & 3u]; return r; }
+uint fy(uint v) { uint r = 0u; for (uint b = 0u; b < p.bh_log2; b++) if (((v >> b) & 1u) != 0u) r ^= m.ym[b >> 2][b & 3u]; return r; }
+void main() {
+    uvec2 c = gl_GlobalInvocationID.xy;
+    if (c.x >= p.w || c.y >= p.h) return;
+    uint X = c.x + p.tail_x, Y = c.y + p.tail_y;
+    uint bw_mask = (1u << p.bw_log2) - 1u, bh_mask = (1u << p.bh_log2) - 1u;
+    uint addr = p.mip_offset
+              + ((((Y >> p.bh_log2) * p.blocks_per_row) + (X >> p.bw_log2)) << p.block_log2)
+              + (fx(X & bw_mask) ^ fy(Y & bh_mask));
+    uint si = addr >> 2, di = p.dst_base + (c.y * p.w + c.x) * p.words;
+    d[di] = s[si]; d[di + 1u] = s[si + 1u];
+    if (p.words == 4u) { d[di + 2u] = s[si + 2u]; d[di + 3u] = s[si + 3u]; }
+}

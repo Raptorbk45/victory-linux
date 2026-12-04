@@ -1,0 +1,11 @@
+[package]
+name = "inplace-probes"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+ash = { version = "0.38", features = ["loaded"] }
+victory-formats = { path = "../../../crates/victory-formats" }

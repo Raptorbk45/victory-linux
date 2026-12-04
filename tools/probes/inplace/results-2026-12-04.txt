@@ -1,0 +1,111 @@
+CHECK formula 8B Swizzle(5) c64: OK
+CHECK BC1 8B Swizzle(5) c64: OK
+CHECK formula 8B Swizzle(10) c64: OK
+CHECK BC1 8B Swizzle(10) c64: OK
+CHECK formula 16B Swizzle(5) c64: OK
+CHECK BC7 16B Swizzle(5) c64: OK
+CHECK formula 16B Swizzle(10) c64: OK
+CHECK BC7 16B Swizzle(10) c64: OK
+CHECK formula 8B Swizzle(5) c256: OK
+CHECK BC1 8B Swizzle(5) c256: OK
+CHECK formula 8B Swizzle(10) c256: OK
+CHECK BC1 8B Swizzle(10) c256: OK
+CHECK formula 16B Swizzle(5) c256: OK
+CHECK BC7 16B Swizzle(5) c256: OK
+CHECK formula 16B Swizzle(10) c256: OK
+CHECK BC7 16B Swizzle(10) c256: OK
+CHECK formula 8B Swizzle(5) c1024x512: OK
+CHECK BC1 8B Swizzle(5) c1024x512: OK
+CHECK formula 8B Swizzle(10) c1024x512: OK
+CHECK BC1 8B Swizzle(10) c1024x512: OK
+CHECK formula 16B Swizzle(5) c1024x512: OK
+CHECK BC7 16B Swizzle(5) c1024x512: OK
+CHECK formula 16B Swizzle(10) c1024x512: OK
+CHECK BC7 16B Swizzle(10) c1024x512: OK
+CHECK formula 8B Swizzle(5) c1000x600: OK
+CHECK BC1 8B Swizzle(5) c1000x600: OK
+CHECK formula 8B Swizzle(10) c1000x600: OK
+CHECK BC1 8B Swizzle(10) c1000x600: OK
+CHECK formula 16B Swizzle(5) c1000x600: OK
+CHECK BC7 16B Swizzle(5) c1000x600: OK
+CHECK formula 16B Swizzle(10) c1000x600: OK
+CHECK BC7 16B Swizzle(10) c1000x600: OK
+CHECK formula 8B Swizzle(5) c4096: OK
+CHECK BC1 8B Swizzle(5) c4096: OK
+CHECK formula 8B Swizzle(10) c4096: OK
+CHECK BC1 8B Swizzle(10) c4096: OK
+CHECK formula 16B Swizzle(5) c4096: OK
+CHECK BC7 16B Swizzle(5) c4096: OK
+CHECK formula 16B Swizzle(10) c4096: OK
+CHECK BC7 16B Swizzle(10) c4096: OK
+DEVICE AMD Radeon RX 7700 XT (RADV NAVI32) | radv Mesa 26.3.1 (git-fec8830e9c) | timestampPeriod=10
+MOD 0x200000000000a04 R32G32_UINT advertised=yes planes=1 sampled=true
+MOD 0x200000000000a04 R32G32_UINT advertised=yes planes=1 sampled=yes maxMip=15 maxExtent=16384x16384
+S10 16B: UNSUPPORTED (RADV: no tiled modifiers above 64 bpp, ac_surface.c:602)
+SIZE  S10 c64        8B driver=65536 console=65536 equal
+LAYOUT S10 c64       offset=0 size=65536 rowPitch=1024
+S10   c64        8B 64KB_D: OK (341 elements, 5 mips)
+SIZE  S10 c256       8B driver=65536 console=65536 equal
+LAYOUT S10 c256      offset=0 size=65536 rowPitch=1024
+S10   c256       8B 64KB_D: OK (5461 elements, 7 mips)
+SIZE  S10 c1024x512  8B driver=393216 console=393216 equal
+LAYOUT S10 c1024x512 offset=0 size=393216 rowPitch=2048
+S10   c1024x512  8B 64KB_D: OK (43691 elements, 9 mips)
+SIZE  S10 c1000x600  8B driver=589824 console=589824 equal
+LAYOUT S10 c1000x600 offset=0 size=589824 rowPitch=2048
+S10   c1000x600  8B 64KB_D: OK (49897 elements, 8 mips)
+SIZE  S10 c4096      8B driver=11206656 console=11206656 equal
+LAYOUT S10 c4096     offset=0 size=11206656 rowPitch=8192
+S10   c4096      8B 64KB_D: OK (1398101 elements, 11 mips)
+SIZE  S10 c4096      8B driver=11206656 console=11206656 equal
+LAYOUT S10 c4096     offset=0 size=11206656 rowPitch=8192
+THROUGHPUT S10 c4096 8B read+write: 13.18 GB/s (0.848 ms per pass, 10.7 MiB)
+S5    c64        8B 4KB_S   src=vram: OK
+S5    c64        8B 4KB_S   src=gtt: OK
+S5    c64        8B 64KB_D  src=vram: OK
+S5    c64        8B 64KB_D  src=gtt: OK
+S5    c64        16B 4KB_S   src=vram: OK
+S5    c64        16B 4KB_S   src=gtt: OK
+S5    c64        16B 64KB_D  src=vram: OK
+S5    c64        16B 64KB_D  src=gtt: OK
+S5    c256       8B 4KB_S   src=vram: OK
+S5    c256       8B 4KB_S   src=gtt: OK
+S5    c256       8B 64KB_D  src=vram: OK
+S5    c256       8B 64KB_D  src=gtt: OK
+S5    c256       16B 4KB_S   src=vram: OK
+S5    c256       16B 4KB_S   src=gtt: OK
+S5    c256       16B 64KB_D  src=vram: OK
+S5    c256       16B 64KB_D  src=gtt: OK
+S5    c1024x512  8B 4KB_S   src=vram: OK
+S5    c1024x512  8B 4KB_S   src=gtt: OK
+S5    c1024x512  8B 64KB_D  src=vram: OK
+S5    c1024x512  8B 64KB_D  src=gtt: OK
+S5    c1024x512  16B 4KB_S   src=vram: OK
+S5    c1024x512  16B 4KB_S   src=gtt: OK
+S5    c1024x512  16B 64KB_D  src=vram: OK
+S5    c1024x512  16B 64KB_D  src=gtt: OK
+S5    c1000x600  8B 4KB_S   src=vram: OK
+S5    c1000x600  8B 4KB_S   src=gtt: OK
+S5    c1000x600  8B 64KB_D  src=vram: OK
+S5    c1000x600  8B 64KB_D  src=gtt: OK
+S5    c1000x600  16B 4KB_S   src=vram: OK
+S5    c1000x600  16B 4KB_S   src=gtt: OK
+S5    c1000x600  16B 64KB_D  src=vram: OK
+S5    c1000x600  16B 64KB_D  src=gtt: OK
+S5    c4096      8B 4KB_S   src=vram: OK
+S5    c4096      8B 4KB_S   src=gtt: OK
+S5    c4096      8B 64KB_D  src=vram: OK
+S5    c4096      8B 64KB_D  src=gtt: OK
+S5    c4096      16B 4KB_S   src=vram: OK
+S5    c4096      16B 4KB_S   src=gtt: OK
+S5    c4096      16B 64KB_D  src=vram: OK
+S5    c4096      16B 64KB_D  src=gtt: OK
+THROUGHPUT S5 c4096 8B 4KB_S src=vram: 186.36 GB/s (0.060 ms/pass, 10.7 MiB) -> 34 MB/frame ≈ 0.18 ms
+THROUGHPUT S5 c4096 8B 4KB_S src=gtt: 14.02 GB/s (0.798 ms/pass, 10.7 MiB) -> 34 MB/frame ≈ 2.43 ms
+THROUGHPUT S5 c4096 8B 64KB_D src=vram: 181.06 GB/s (0.062 ms/pass, 10.7 MiB) -> 34 MB/frame ≈ 0.19 ms
+THROUGHPUT S5 c4096 8B 64KB_D src=gtt: 14.03 GB/s (0.797 ms/pass, 10.7 MiB) -> 34 MB/frame ≈ 2.42 ms
+THROUGHPUT S5 c4096 16B 4KB_S src=vram: 191.04 GB/s (0.117 ms/pass, 21.3 MiB) -> 34 MB/frame ≈ 0.18 ms
+THROUGHPUT S5 c4096 16B 4KB_S src=gtt: 13.70 GB/s (1.632 ms/pass, 21.3 MiB) -> 34 MB/frame ≈ 2.48 ms
+THROUGHPUT S5 c4096 16B 64KB_D src=vram: 185.69 GB/s (0.120 ms/pass, 21.3 MiB) -> 34 MB/frame ≈ 0.18 ms
+THROUGHPUT S5 c4096 16B 64KB_D src=gtt: 13.61 GB/s (1.643 ms/pass, 21.3 MiB) -> 34 MB/frame ≈ 2.50 ms
+SUMMARY S10=OK S5=OK
