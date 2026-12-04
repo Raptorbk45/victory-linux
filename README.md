@@ -198,6 +198,7 @@ Off, or at the old value, unless said otherwise.
 |---------|--------|
 | `VICTORY_TITLE_CARD_MB=3072` | The card's memory title memory may take, in MiB (default: the card less 12 GiB, at least 1 GiB; `run.sh` sets it by the card's size) |
 | `VICTORY_SPLIT=1` | With page moving: no pool starts on the card whole, only pages the card reads go up |
+| `VICTORY_LAZY_HIDDEN=1` | With `VICTORY_BVH_HARDWARE=0`: pages the title maps that nothing has asked the card to read yet are mapped hidden from the card and shown when something asks, as before 8aec563; fewer address mappings in the submitting thread when the title streams (off by default) |
 | `VICTORY_WC_PARTS=1` | With page moving: pages the title has only in write-combined parts of its reservations (its constant ring) go to the card as the card reads them. The `page residency` line says how many MB they are and how many are on the card |
 | `VICTORY_UM_CENSUS=1` | A census line every 10 s: each pool's pages by who reaches them (card, title, us) |
 | `VICTORY_CARD_PULL_BUSY_KB=1024` | While the card is busy with the game's lists, its own copies read back only reads of this many KiB or more and the CPU reads the rest (default 1024; `32`: as before) |
