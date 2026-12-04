@@ -2560,9 +2560,48 @@ fn unguard(g: &Guards, blocks: &[usize]) {
         }
         PROTECTED.clear(block);
     }
+    // `VICTORY_NO_RELOOK_WATCHED`: a guard given back is told as a change
+    // (`crate::texture::relook`). Who opens a block for a write tells of it
+    // already (a fault, the kernel's writes, a mapping); a view of its pages
+    // mapped elsewhere (`views_mapped`) or a read of the kernel's
+    // (`reading`) did not, and the texture there was written from then on
+    // with no fault.
+    if crate::texture::relook::on() {
+        tell_unguarded(blocks);
+    }
     #[cfg(feature = "diagnostics")]
     if !blocks.is_empty() {
         tally(8, started.elapsed().as_nanos() as u64);
+    }
+}
+
+/// Tells the texture pass of `blocks` given back their write access, as
+/// runs ([`crate::descriptor::host::remapped_by`]). Locks one mutex of its
+/// own: called with the guards held.
+fn tell_unguarded(blocks: &[usize]) {
+    let mut sorted = blocks.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let tell = |(first, last): (usize, usize)| {
+        crate::descriptor::host::remapped_by(
+            first * BLOCK,
+            (last - first) * BLOCK,
+            crate::texture::work::Origin::Unguard,
+        );
+    };
+    let mut run: Option<(usize, usize)> = None;
+    for block in sorted {
+        match &mut run {
+            Some((_, end)) if *end == block => *end += 1,
+            _ => {
+                if let Some(done) = run.replace((block, block + 1)) {
+                    tell(done);
+                }
+            }
+        }
+    }
+    if let Some(done) = run {
+        tell(done);
     }
 }
 
@@ -2589,7 +2628,7 @@ pub fn writing(at: usize, len: usize) {
         let _ = opened;
     }
     // A placed texture there changes with no descriptor written.
-    crate::descriptor::host::remapped(at, len);
+    crate::descriptor::host::remapped_by(at, len, crate::texture::work::Origin::Stream);
 }
 
 pub fn reading(at: usize, len: usize) {
@@ -2639,7 +2678,7 @@ pub fn kernel_writing(at: usize, len: usize) -> KernelWrite {
             g.kernel.push((first, last));
         }
     }
-    crate::descriptor::host::remapped(at, len);
+    crate::descriptor::host::remapped_by(at, len, crate::texture::work::Origin::File);
     KernelWrite(first, if len == 0 { first } else { last })
 }
 
@@ -2673,7 +2712,7 @@ pub(crate) fn card_wrote(at: usize, len: usize) {
             open(&g, at, end);
         }
     }
-    crate::descriptor::host::remapped(at, len);
+    crate::descriptor::host::remapped_by(at, len, crate::texture::work::Origin::Gpu);
 }
 
 pub fn stream_completed(at: usize, len: usize) {

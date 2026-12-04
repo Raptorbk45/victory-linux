@@ -695,7 +695,7 @@ extern "system" fn copy_page_mappings(
         };
         crate::um::lazy::take_card_pages();
         let began = crate::clock::Instant::now();
-        let done = planned();
+        let done = crate::texture::work::page_copies(planned);
         crate::queuestats::note_mapping(
             drain,
             drain_us,

@@ -4216,11 +4216,25 @@ impl State {
             } else {
                 None
             };
+            // Why the slot is due, and whether its last upload was sealed
+            // (`stats: texture_why`, `crate::texture::relook`).
+            let why_stats = crate::queuestats::level() != 0;
+            let relook_on = crate::texture::relook::on();
+            let (why, sealed_slot) = if why_stats || relook_on {
+                host.texture_slot_why(index).unwrap_or_default()
+            } else {
+                Default::default()
+            };
+            let _why = why_stats.then(|| crate::texture::work::Slot::begin(why));
             let mut again_in = RECHECK_FRAMES[0];
             let mut changed = None;
             let mut watch = None;
             if let Some((at, len, print, looks, uploaded, prior)) = host.texture_slot_checked(index)
             {
+                let audit = why == crate::texture::work::Why::Audit;
+                if relook_on {
+                    crate::texture::relook::looked(sealed_slot, audit);
+                }
                 let start = at as usize;
                 let end = start.saturating_add(len as usize);
                 let pages = prior.and_then(|_| crate::watch::writes(start, end, false));
@@ -4270,6 +4284,18 @@ impl State {
                 };
                 if same {
                     HEAP_TEXTURES_RECHECKED[0].fetch_add(1, Ordering::Relaxed);
+                    if audit {
+                        crate::texture::relook::audit_again(
+                            host,
+                            index,
+                            write,
+                            frame,
+                            (at, len),
+                            print,
+                            uploaded,
+                        );
+                        continue;
+                    }
                     // Looked at again next frame only where the write watch
                     // answered (0: it did not; no watch covers title memory
                     // on the card): there the next look asks the watch and
@@ -4329,6 +4355,10 @@ impl State {
                         }
                     }
                     continue;
+                }
+                if sealed_slot {
+                    // Nothing told of this change: the seal missed a way it changes.
+                    crate::texture::relook::untold(at, index, audit);
                 }
                 if crate::texture::action_memory::on() {
                     changed = Some(crate::texture::action_memory::Changed::new(
@@ -4496,10 +4526,19 @@ impl State {
             // through a table: they upload it, and check it at every
             // submission that samples it.
             let tabled = crate::texture::is_staged(resource);
+            // A host copy made in the last second: its first upload.
+            let made_now = why_stats && texture.is_some_and(crate::pool::fresh);
             // The host copy holds these very bytes: nothing to upload.
             let first = match (&placed, &view) {
                 (Some(_), Some(View::Placed(_, _, desc))) => crate::resource::first_mip(desc),
                 _ => 0,
+            };
+            // `VICTORY_NO_RELOOK_WATCHED`: its memory guarded before it is
+            // read, so a write from here on is told (`crate::texture::relook`).
+            let sealed = if tabled {
+                None
+            } else {
+                crate::texture::relook::seal_texture(resource, first)
             };
             let (same, print) = if tabled {
                 (false, None)
@@ -4535,15 +4574,8 @@ impl State {
                     if blank {
                         HEAP_TEXTURES_BLANK[0].fetch_add(1, Ordering::Relaxed);
                     }
-                    host.texture_slot_recheck(
-                        index,
-                        write,
-                        frame + again_in,
-                        (at, len),
-                        print,
-                        0,
-                        frame,
-                        watch,
+                    crate::texture::relook::after_upload(
+                        host, index, write, frame, again_in, (at, len), print, blank, watch, sealed,
                     );
                     continue;
                 }
@@ -4560,15 +4592,8 @@ impl State {
                         if blank {
                             HEAP_TEXTURES_BLANK[0].fetch_add(1, Ordering::Relaxed);
                         }
-                        host.texture_slot_recheck(
-                            index,
-                            write,
-                            frame + again_in,
-                            (at, len),
-                            print,
-                            0,
-                            frame,
-                            watch,
+                        crate::texture::relook::after_upload(
+                            host, index, write, frame, again_in, (at, len), print, blank, watch, sealed,
                         );
                     }
                     None => host.texture_slot_done(index, write, again),
@@ -4672,6 +4697,12 @@ impl State {
             let (bytes, whole) = phase(&mut measure, 8, || {
                 crate::texture::staged(resource, there.is_none()).unwrap_or((0, true))
             });
+            if !tabled {
+                crate::texture::work::uploaded(
+                    if ahead.is_some() { there.unwrap_or(bytes) } else { bytes },
+                    made_now,
+                );
+            }
             // Not all of it there: looked at again next frame, and from
             // then on as a slot with nothing new (a placed texture: until
             // more of it is mapped; a texture object at an address the
@@ -4726,15 +4757,8 @@ impl State {
                     if blank {
                         HEAP_TEXTURES_BLANK[0].fetch_add(1, Ordering::Relaxed);
                     }
-                    host.texture_slot_recheck(
-                        index,
-                        write,
-                        frame + again_in,
-                        (at, len),
-                        print,
-                        0,
-                        frame,
-                        watch,
+                    crate::texture::relook::after_upload(
+                        host, index, write, frame, again_in, (at, len), print, blank, watch, sealed,
                     );
                 }
                 None => host.texture_slot_done(index, write, again),

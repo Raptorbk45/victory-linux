@@ -831,12 +831,33 @@ pub(crate) static STALE: [std::sync::atomic::AtomicU64; 5] =
 /// ([`HostHeap::texture_slots_remapped`]). Called with the runtime's own
 /// locks held: this locks one mutex of its own and calls nothing.
 pub(crate) fn remapped(at: usize, len: usize) {
+    remapped_by(at, len, crate::texture::work::mapping_origin());
+}
+
+/// Ranges of [`REMAPPED`] with who changed them, for `stats: texture_why`
+/// (kept only with `VICTORY_QUEUE_STATS`).
+static REMAPPED_BY: Mutex<Vec<(u64, u64, crate::texture::work::Origin)>> = Mutex::new(Vec::new());
+
+/// [`remapped`], changed by `origin`.
+pub(crate) fn remapped_by(at: usize, len: usize, origin: crate::texture::work::Origin) {
     use std::sync::atomic::Ordering::Relaxed;
     /// Ranges kept until a pass takes them.
     const MOST: usize = 1 << 15;
     let (start, end) = (at as u64, at.saturating_add(len) as u64);
     if end <= SPANNED[0].load(Relaxed) || start >= SPANNED[1].load(Relaxed) {
         return;
+    }
+    if crate::queuestats::level() != 0 {
+        let mut by = REMAPPED_BY.lock().unwrap_or_else(|e| e.into_inner());
+        match by.last_mut() {
+            Some(last) if last.1 == start && last.2 == origin => last.1 = end,
+            _ => {
+                if by.len() >= MOST {
+                    by.clear();
+                }
+                by.push((start, end, origin));
+            }
+        }
     }
     let mut ranges = REMAPPED.lock().unwrap_or_else(|e| e.into_inner());
     STALE[1].fetch_add(1, Relaxed);
@@ -868,6 +889,40 @@ fn join(ranges: &mut Vec<(u64, u64)>) {
         last.1 = last.1.max(next.1);
         true
     });
+}
+
+/// `stats: texture_why`: the bytes of `ranges` (joined) inside the texture
+/// of each slot they make due (not those `tabled` says tables read), the
+/// spans of those slots, and of each origin's ranges (`by`) the bytes
+/// inside them. Per slot, as `written_mb` is.
+fn remap_bytes(
+    placed: &Spans,
+    ranges: &[(u64, u64)],
+    by: &[(u64, u64, crate::texture::work::Origin)],
+    tabled: impl Fn(u32) -> bool,
+) {
+    use crate::texture::work;
+    let mut spans: std::collections::HashMap<u32, (u64, u64)> = std::collections::HashMap::new();
+    let mut inside = 0;
+    for &(start, end) in ranges {
+        for slot in placed.slots_in(start, end) {
+            if tabled(slot) {
+                continue;
+            }
+            if let Some((at, until)) = placed.span_of(slot) {
+                inside += work::overlap(start, end, at, until);
+                spans.insert(slot, (at, until));
+            }
+        }
+    }
+    for &(start, end, origin) in by {
+        for slot in placed.slots_in(start, end) {
+            if let Some(&(at, until)) = spans.get(&slot) {
+                work::remap(origin, work::overlap(start, end, at, until));
+            }
+        }
+    }
+    work::remap_total(inside, spans.values().map(|&(at, until)| until - at).sum());
 }
 
 /// Frames for which a slot a draw read through a table counts as a table's
@@ -922,6 +977,11 @@ struct Waiting {
     waited: bool,
     /// When a look last found its memory away (or no more of it): 0 none.
     away: u64,
+    /// Why it is due ([`crate::texture::work::Why`]), for `stats: texture_why`.
+    why: crate::texture::work::Why,
+    /// Its last whole upload read memory sealed for it: every change of it
+    /// from then on is told ([`crate::texture::relook`]).
+    sealed: bool,
 }
 
 impl Waiting {
@@ -1089,6 +1149,8 @@ impl TextureQueue {
                 since,
                 waited,
                 away,
+                why: crate::texture::work::Why::View,
+                sealed: false,
             },
         );
     }
@@ -1175,6 +1237,7 @@ impl TextureQueue {
             w.due = frame + (1u64 << w.looks.min(16)).min(most.max(1));
             w.looks = w.looks.saturating_add(1);
             w.away = crate::host::now_ms();
+            w.why = crate::texture::work::Why::Backoff;
         });
     }
 
@@ -1243,6 +1306,7 @@ impl TextureQueue {
     fn partly(&mut self, index: u32, write: u64, due: u64, mapped: u64) {
         self.edit_wait(index, write, |w| {
             (w.due, w.looks, w.mapped) = (due, 0, mapped.max(1));
+            w.why = crate::texture::work::Why::Backoff;
         });
     }
 
@@ -1265,6 +1329,7 @@ impl TextureQueue {
         self.edit_wait(index, write, |w| {
             (w.due, w.looks, w.mapped) = (due, 1, 0);
             w.checked = (at.0, at.1, print, looks, uploaded, watch);
+            w.why = crate::texture::work::Why::Relook;
         });
     }
 
@@ -1277,11 +1342,33 @@ impl TextureQueue {
             .filter(|c| c.2 != 0)
     }
 
+    /// [`crate::texture::relook`]: whether slot `index`'s last whole upload
+    /// was sealed, and (`audit`) whether its next look is an audit.
+    fn seal(&mut self, index: u32, write: u64, sealed: bool, audit: bool) {
+        self.edit_wait(index, write, |w| {
+            w.sealed = sealed;
+            if audit {
+                w.why = crate::texture::work::Why::Audit;
+            }
+        });
+    }
+
+    /// Why slot `index` is due, and whether its last upload was sealed.
+    fn why(&self, index: u32) -> Option<(crate::texture::work::Why, bool)> {
+        self.slots.get(&index).map(|w| (w.why, w.sealed))
+    }
+
     /// The memory slot `index`'s texture lies in was mapped, unmapped or
     /// written in `frame`: the slot is looked at from frame `due` as one
     /// written now, whatever was known of it (a pass at work on it does
     /// not take it out).
+    #[cfg(test)]
     fn changed(&mut self, index: u32, frame: u64, due: u64) {
+        self.changed_why(index, frame, due, crate::texture::work::Why::Other);
+    }
+
+    /// [`TextureQueue::changed`], for `why`.
+    fn changed_why(&mut self, index: u32, frame: u64, due: u64, why: crate::texture::work::Why) {
         self.writes += 1;
         let write = self.writes;
         let due = self.slots.get(&index).map_or(due, |w| w.due.min(due));
@@ -1298,6 +1385,8 @@ impl TextureQueue {
                 since,
                 waited,
                 away,
+                why,
+                sealed: false,
             },
         );
     }
@@ -2278,6 +2367,39 @@ impl HostHeap {
             .checked(index)
     }
 
+    /// See [`TextureQueue::why`].
+    pub(crate) fn texture_slot_why(&self, index: u32) -> Option<(crate::texture::work::Why, bool)> {
+        self.textures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .why(index)
+    }
+
+    /// See [`TextureQueue::seal`].
+    pub(crate) fn texture_slot_seal(&self, index: u32, write: u64, sealed: bool, audit: bool) {
+        self.textures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .seal(index, write, sealed, audit);
+    }
+
+    /// Slot `index`, uploaded whole in frame `uploaded` from sealed memory
+    /// `at` with fingerprint `print`, is looked at once from frame `due`, as
+    /// an audit ([`crate::texture::relook`]).
+    pub(crate) fn texture_slot_audit(
+        &self,
+        index: u32,
+        write: u64,
+        due: u64,
+        at: (u64, u64),
+        print: u64,
+        uploaded: u64,
+    ) {
+        let mut textures = self.textures.lock().unwrap_or_else(|e| e.into_inner());
+        textures.recheck(index, write, due, at, print, 0, uploaded, None);
+        textures.seal(index, write, true, true);
+    }
+
     /// Nothing to upload at title slot `index` now (its memory is not
     /// mapped, or no more of it than before): looked at again after 1, 2,
     /// 4, ... frames, at most `most`.
@@ -2341,10 +2463,16 @@ impl HostHeap {
             slots.retain(|&slot| !self.tabled_lately(slot, frame));
             let mut textures = self.textures.lock().unwrap_or_else(|e| e.into_inner());
             for &slot in &slots {
-                textures.changed(slot, frame, frame + 1);
+                textures.changed_why(slot, frame, frame + 1, crate::texture::work::Why::Other);
             }
             ready += slots.len();
         }
+        let stats = crate::queuestats::level() != 0;
+        let by = if stats {
+            std::mem::take(&mut *REMAPPED_BY.lock().unwrap_or_else(|e| e.into_inner()))
+        } else {
+            Vec::new()
+        };
         let mut ranges = std::mem::take(&mut *REMAPPED.lock().unwrap_or_else(|e| e.into_inner()));
         if ranges.is_empty() {
             return ready;
@@ -2352,6 +2480,9 @@ impl HostHeap {
         join(&mut ranges);
         let mut slots: Vec<u32> = {
             let placed = self.placed.lock().unwrap_or_else(|e| e.into_inner());
+            if stats {
+                remap_bytes(&placed, &ranges, &by, |slot| self.tabled_lately(slot, frame));
+            }
             ranges
                 .iter()
                 .flat_map(|&(start, end)| placed.slots_in(start, end))
@@ -2362,7 +2493,7 @@ impl HostHeap {
         slots.retain(|&slot| !self.tabled_lately(slot, frame));
         let mut textures = self.textures.lock().unwrap_or_else(|e| e.into_inner());
         for &slot in &slots {
-            textures.changed(slot, frame, frame + 1);
+            textures.changed_why(slot, frame, frame + 1, crate::texture::work::Why::Remapped);
         }
         STALE[3].fetch_add(slots.len() as u64, Relaxed);
         slots.len() + ready
@@ -2447,10 +2578,10 @@ impl HostHeap {
         CONTENT_SLOTS[0].fetch_add(held as u64, Relaxed);
         CONTENT_SLOTS[1].fetch_add((slots.len() + later.len()) as u64, Relaxed);
         for &slot in &slots {
-            textures.changed(slot, frame, frame);
+            textures.changed_why(slot, frame, frame, crate::texture::work::Why::Content);
         }
         for &slot in &later {
-            textures.changed(slot, frame, frame + delay);
+            textures.changed_why(slot, frame, frame + delay, crate::texture::work::Why::Content);
         }
         crate::texture::streamed::note_slots_delayed(later.len());
         slots.len() + later.len()
@@ -5994,6 +6125,35 @@ mod tests {
             assert_eq!(q.kinds.iter().sum::<u64>(), q.slots.len() as u64);
         }
         assert_eq!(q.scan(u64::MAX, true), scan_by_walking(&q, u64::MAX));
+    }
+
+    #[test]
+    fn the_queue_keeps_why_a_slot_is_due_and_whether_it_was_sealed() {
+        use crate::texture::work::Why;
+        let mut q = TextureQueue::default();
+        q.written(1, 1, 1, false);
+        assert_eq!(q.why(1), Some((Why::View, false)));
+        let write = q.slots[&1].write;
+        q.recheck(1, write, 5, (4096, 4096), 17, 0, 1, None);
+        assert_eq!(q.why(1), Some((Why::Relook, false)));
+        q.seal(1, write, true, true);
+        assert_eq!(q.why(1), Some((Why::Audit, true)));
+        // A look after the audit keeps the upload's seal.
+        q.recheck(1, write, 9, (4096, 4096), 17, 0, 1, None);
+        assert_eq!(q.why(1), Some((Why::Relook, true)));
+        q.later(1, write, 10, 8);
+        assert_eq!(q.why(1), Some((Why::Backoff, true)));
+        // Told of a change: due for it, the seal gone with the upload's look.
+        q.changed_why(1, 11, 11, Why::Content);
+        assert_eq!(q.why(1), Some((Why::Content, false)));
+        assert_eq!(q.checked(1), None);
+        q.changed_why(2, 11, 12, Why::Remapped);
+        assert_eq!(q.why(2), Some((Why::Remapped, false)));
+        // A write the pass was not handed changes nothing.
+        q.seal(2, 0, true, true);
+        assert_eq!(q.why(2), Some((Why::Remapped, false)));
+        q.changed(3, 11, 11);
+        assert_eq!(q.why(3), Some((Why::Other, false)));
     }
 
     #[test]
