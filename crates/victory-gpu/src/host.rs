@@ -541,6 +541,31 @@ static SUBMISSION_US: [std::sync::atomic::AtomicU64; 2] = [
     std::sync::atomic::AtomicU64::new(0),
 ];
 
+/// Opt-in non-draining, fence-ordered `CopyPageMappingsBatchX` (`VICTORY_ASYNC_MAP=1`).
+/// When enabled:
+/// - `Mode::Open` (mapping into unmapped VA) applies immediately without calling
+///   `host.queue_drained()` (`vkd3d-proton::LockCommandQueue`), after settling any
+///   overlapping pending deferred unmaps.
+/// - `Mode::Close` (unmapping VA) is enqueued as `Late::Unmap` behind the latest
+///   in-flight GPU submission and executed on `victory-relay` once that fence lands.
+/// - `Mode::Replace` (or self-overlapping batches) falls back to `host.queue_drained()`.
+pub(crate) fn async_map() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("VICTORY_ASYNC_MAP").is_ok_and(|v| v == "1");
+        if on {
+            tracing::info!("VICTORY_ASYNC_MAP=1: non-draining Open + fence-deferred Late::Unmap");
+        }
+        on
+    })
+}
+
+/// Per-frame counters for `VICTORY_ASYNC_MAP=1`:
+/// `[0]` async batches applied without drain, `[1]` deferred Late::Unmap batches,
+/// `[2]` Replace/self-overlap fallbacks to queue_drained, `[3]` pending-unmap overlap stalls.
+pub(crate) static ASYNC_MAP_STATS: [std::sync::atomic::AtomicU64; 4] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
 /// The card's clock, for the frame line of every run, in microseconds since
 /// the last one: how long the card had nothing of ours queued; how much of
 /// that while the thread that holds the submission lock was working (the
@@ -2769,6 +2794,10 @@ enum Late {
     Write(usize, crate::queue::Written, usize),
     /// A fence (its address) signalled behind the flights before it.
     Signal(usize, u64),
+    /// A fence-deferred `CopyPageMappingsBatchX` unmap (`Mode::Close`) behind
+    /// the flights before it (`VICTORY_ASYNC_MAP=1`): coalesced `(base, end)`
+    /// VA ranges and the closure that applies the unmap on `victory-relay`.
+    Unmap(Vec<(usize, usize)>, Box<dyn FnOnce() -> bool + Send>),
 }
 
 struct Line {
@@ -2776,6 +2805,9 @@ struct Line {
     /// The title memory the flights' shaders and texture readbacks may write
     /// (address, end), in order and joined.
     written: Vec<(usize, usize)>,
+    /// Coalesced `(base, end)` VA ranges of `Late::Unmap` items currently in
+    /// `line` or being landed by `relay_worker` (`VICTORY_ASYNC_MAP=1`).
+    pending_unmaps: Vec<(usize, usize)>,
     /// Host lists in the flights.
     lists: usize,
     /// A settle has taken the line and is not done: a signal still goes
@@ -2800,6 +2832,7 @@ unsafe impl Send for Line {}
 static LINE: Mutex<Line> = Mutex::new(Line {
     line: Vec::new(),
     written: Vec::new(),
+    pending_unmaps: Vec::new(),
     lists: 0,
     settling: false,
     poke: false,
@@ -3516,6 +3549,26 @@ fn late_threads() {
             "submissions are sent to the card without a wait for each, and landed by a thread of its own"
         );
     });
+}
+
+/// Waits until no pending fence-deferred `Late::Unmap` (`VICTORY_ASYNC_MAP=1`)
+/// overlaps any `(base, end)` range in `ranges`. Must be called BEFORE locking
+/// `xmem::physical()` so `victory-relay` can acquire it without deadlocking.
+pub fn settle_pending_unmaps(ranges: &[(usize, usize)]) {
+    if ranges.is_empty() || !async_map() {
+        return;
+    }
+    let overlaps = |pending: &[(usize, usize)]| {
+        !pending.is_empty() && ranges.iter().any(|&(from, to)| touches(pending, from, to))
+    };
+    {
+        let line = line();
+        if !overlaps(&line.pending_unmaps) {
+            return;
+        }
+    }
+    ASYNC_MAP_STATS[3].fetch_add(1, Ordering::Relaxed);
+    relay_wait(WHY_SYNC, |line| !overlaps(&line.pending_unmaps));
 }
 
 /// Waits until `done` says so of the line, looked at each
@@ -4327,6 +4380,15 @@ impl Host {
                     crate::fence::set(fence as crate::object::This, value);
                     relay_spent(5, telling)
                 }
+                Late::Unmap(_ranges, apply) => {
+                    if !apply() {
+                        static ONCE: std::sync::Once = std::sync::Once::new();
+                        ONCE.call_once(|| {
+                            tracing::warn!("a deferred page unmapping failed on victory-relay");
+                        });
+                    }
+                    relay_spent(5, telling)
+                }
             };
         }
         if last > 0 {
@@ -4346,6 +4408,7 @@ impl Host {
             let Line {
                 line: items,
                 written,
+                pending_unmaps,
                 lists,
                 settling,
                 poke,
@@ -4357,15 +4420,24 @@ impl Host {
             in_hand.clear();
             // What is still in the air, from the flights that are.
             written.clear();
+            pending_unmaps.clear();
             *lists = 0;
             let mut ranges = Vec::new();
+            let mut unmap_ranges = Vec::new();
             for item in items.iter() {
-                if let Late::Run(flight) = item {
-                    *lists += flight.order.len().max(1);
-                    ranges.extend(flight.texture_back_ranges.iter().copied());
+                match item {
+                    Late::Run(flight) => {
+                        *lists += flight.order.len().max(1);
+                        ranges.extend(flight.texture_back_ranges.iter().copied());
+                    }
+                    Late::Unmap(u, _) => {
+                        unmap_ranges.extend(u.iter().copied());
+                    }
+                    _ => {}
                 }
             }
             join_ranges(written, ranges);
+            join_ranges(pending_unmaps, unmap_ranges);
             *settling = false;
             // The landed lists are reset, and what queues stand at looked at,
             // by the helper thread (they take locks a waiter may hold).
@@ -4511,6 +4583,36 @@ impl Host {
         RELAY_MOVED.notify_one();
         drop(submitted);
         number
+    }
+
+    #[allow(dead_code)]
+    /// Enqueues a fence-deferred `CopyPageMappingsBatchX` unmap (`Mode::Close`)
+    /// behind all currently in-flight GPU submissions (`VICTORY_ASYNC_MAP=1`).
+    /// Runs immediately if nothing is in flight.
+    pub(crate) fn enqueue_unmap(
+        &self,
+        ranges: Vec<(usize, usize)>,
+        apply: Box<dyn FnOnce() -> bool + Send>,
+    ) {
+        late_threads();
+        let immediate = {
+            let mut line = line();
+            if line.line.is_empty() && !line.settling {
+                Some(apply)
+            } else {
+                join_ranges(&mut line.pending_unmaps, ranges.iter().copied());
+                line.line.push(Late::Unmap(ranges, apply));
+                None
+            }
+        };
+        if let Some(apply) = immediate {
+            if !apply() {
+                static ONCE: std::sync::Once = std::sync::Once::new();
+                ONCE.call_once(|| tracing::warn!("a page unmapping failed"));
+            }
+        } else {
+            RELAY_MOVED.notify_one();
+        }
     }
 
     #[allow(dead_code)]

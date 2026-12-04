@@ -684,6 +684,62 @@ extern "system" fn copy_page_mappings(
     let planned = plan(&gathered);
     let apply: Box<dyn FnOnce() + Send> = Box::new(move || {
         let host = crate::host::host();
+        if crate::host::async_map() {
+            use crate::resource::MapStep;
+            if let Some(host) = host {
+                // `VICTORY_ASYNC_MAP` wins over `VICTORY_MAP_DRAIN_CARD`.
+                if !planned.map_ranges.is_empty() {
+                    crate::host::settle_pending_unmaps(&planned.map_ranges);
+                }
+                crate::um::lazy::take_card_pages();
+                let began = crate::clock::Instant::now();
+                let step = crate::texture::work::page_copies(|| planned.try_async());
+                let apply_us = began.elapsed().as_micros() as u64;
+                let mut noted = false;
+                let done = match step {
+                    MapStep::Done(ok) => {
+                        crate::host::ASYNC_MAP_STATS[0].fetch_add(1, Ordering::Relaxed);
+                        ok
+                    }
+                    MapStep::DeferUnmaps(ok, ranges, unmaps) => {
+                        crate::host::ASYNC_MAP_STATS[0].fetch_add(1, Ordering::Relaxed);
+                        crate::host::ASYNC_MAP_STATS[1].fetch_add(1, Ordering::Relaxed);
+                        let unmaps = Box::new(move || crate::texture::work::page_copies(unmaps));
+                        host.enqueue_unmap(ranges, unmaps);
+                        ok
+                    }
+                    MapStep::NeedsDrain(all) => {
+                        crate::host::ASYNC_MAP_STATS[2].fetch_add(1, Ordering::Relaxed);
+                        let drain_us = host.drain_queue();
+                        let began = crate::clock::Instant::now();
+                        let ok = crate::texture::work::page_copies(all);
+                        crate::queuestats::note_mapping(
+                            true,
+                            drain_us,
+                            began.elapsed().as_micros() as u64,
+                            pages,
+                            crate::um::lazy::take_card_pages(),
+                        );
+                        noted = true;
+                        ok
+                    }
+                };
+                if !noted {
+                    crate::queuestats::note_mapping(
+                        false,
+                        0,
+                        apply_us,
+                        pages,
+                        crate::um::lazy::take_card_pages(),
+                    );
+                }
+                if !done {
+                    static ONCE: std::sync::Once = std::sync::Once::new();
+                    ONCE.call_once(|| tracing::warn!("a page mapping failed"));
+                }
+                return;
+            }
+        }
         let drain = host.is_some()
             && (!drain_for_card_only()
                 || shows
@@ -695,7 +751,7 @@ extern "system" fn copy_page_mappings(
         };
         crate::um::lazy::take_card_pages();
         let began = crate::clock::Instant::now();
-        let done = crate::texture::work::page_copies(planned);
+        let done = crate::texture::work::page_copies(planned.into_all());
         crate::queuestats::note_mapping(
             drain,
             drain_us,

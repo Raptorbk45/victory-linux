@@ -1355,6 +1355,19 @@ pub(super) fn line(frames: f64) {
             "lane_stood"
         );
     }
+    if crate::host::async_map() {
+        let a: [f64; 4] = std::array::from_fn(|i| {
+            crate::host::ASYNC_MAP_STATS[i].swap(0, Relaxed) as f64 / frames
+        });
+        tracing::info!(
+            target: "stats",
+            async_batches = crate::two(a[0]),
+            deferred_unmaps = crate::two(a[1]),
+            drained = crate::two(a[2]),
+            stalls = crate::two(a[3]),
+            "async_map"
+        );
+    }
 }
 
 #[cfg(test)]
