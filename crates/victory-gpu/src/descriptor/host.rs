@@ -702,6 +702,13 @@ impl Spans {
         }
     }
 
+    /// Where slot `slot`'s texture lies in title memory.
+    fn span_of(&self, slot: u32) -> Option<(u64, u64)> {
+        let start = *self.by_slot.get(&slot)?;
+        let end = self.by_start.get(&start)?.0;
+        Some((start, end))
+    }
+
     /// The slots whose texture's memory overlaps `[start, end)`.
     fn slots_in(&self, start: u64, end: u64) -> Vec<u32> {
         self.overlapping(start, end)
@@ -2375,12 +2382,24 @@ impl HostHeap {
         // later (`TextureQueue::changed` keeps the earlier due), so a texture
         // streamed in over several requests is uploaded once for them all.
         let delay = crate::texture::streamed::slot_delay();
+        let stats = crate::queuestats::level() != 0;
+        let mut written: std::collections::HashMap<u32, u64> = std::collections::HashMap::new();
+        let mut spans: std::collections::HashMap<u32, (u64, u64)> = std::collections::HashMap::new();
         let mut later: Vec<u32> = Vec::new();
         let mut slots: Vec<u32> = {
             let placed = self.placed.lock().unwrap_or_else(|e| e.into_inner());
             let mut slots = Vec::new();
             for (start, end) in ranges {
                 let found = placed.slots_holding(start, end);
+                if stats {
+                    for &slot in &found {
+                        if let Some((slot_at, slot_end)) = placed.span_of(slot) {
+                            *written.entry(slot).or_default() +=
+                                crate::texture::work::overlap(start, end, slot_at, slot_end);
+                            spans.insert(slot, (slot_at, slot_end));
+                        }
+                    }
+                }
                 if delay != 0
                     && crate::texture::streamed::streamed_just(
                         start as usize,
@@ -2414,6 +2433,17 @@ impl HostHeap {
         };
         slots.retain(uploaded);
         later.retain(uploaded);
+        if stats {
+            for &slot in slots.iter().chain(later.iter()) {
+                crate::texture::work::add(
+                    crate::texture::work::Kind::Written,
+                    written.get(&slot).copied().unwrap_or(0),
+                );
+                if let Some(&(at, end)) = spans.get(&slot) {
+                    crate::texture::work::add(crate::texture::work::Kind::Span, end - at);
+                }
+            }
+        }
         CONTENT_SLOTS[0].fetch_add(held as u64, Relaxed);
         CONTENT_SLOTS[1].fetch_add((slots.len() + later.len()) as u64, Relaxed);
         for &slot in &slots {

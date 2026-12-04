@@ -19,6 +19,7 @@ pub(crate) mod action_memory;
 pub(crate) mod ahead;
 pub(crate) mod ledger;
 pub(crate) mod streamed;
+pub(crate) mod work;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
@@ -1798,6 +1799,7 @@ impl Staging {
             self.dirty.store(true, std::sync::atomic::Ordering::Release);
         }
         VERSION_COUNTS[3].fetch_add(bytes as u64, Relaxed);
+        work::add(work::Kind::Levels, bytes as u64);
         Levels::Done(bytes)
     }
 
@@ -1931,6 +1933,7 @@ impl Staging {
                 crate::host::copy_mapped(read.as_mut_ptr(), self.memory, size, false);
                 self.detile(read);
             });
+            work::add(work::Kind::Watched, size as u64);
             #[cfg(feature = "diagnostics")]
             crate::copystat::add(crate::copystat::C::TexWatched, size as u64);
             return size;
@@ -1998,6 +2001,7 @@ impl Staging {
                 return 0;
             }
             last.partial = Some(frame);
+            work::add(if alone { work::Kind::Alone } else { work::Kind::Partial }, size as u64);
             #[cfg(feature = "diagnostics")]
             crate::copystat::add(crate::copystat::C::TexHashed, size as u64);
             let changed = with_read(size, |read| {
@@ -2026,6 +2030,7 @@ impl Staging {
         let window = crate::um::lazy::linear(start, size);
         let scattered = window.is_none() && crate::um::lazy::there(start, size).is_some();
         if scattered || crate::um::touches_card(start, size) {
+            work::add(if alone { work::Kind::Alone } else { work::Kind::Scattered }, size as u64);
             return with_title(self.memory, size, |tiled| {
                 let hash = digest(tiled);
                 #[cfg(feature = "diagnostics")]
@@ -2050,6 +2055,7 @@ impl Staging {
                 size,
             )
         };
+        work::add(if alone { work::Kind::Alone } else { work::Kind::Whole }, size as u64);
         let hash = digest(tiled);
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::TexHashed, size as u64);
@@ -2067,6 +2073,17 @@ impl Staging {
 
     /// Detiles `tiled` (the texture's memory) into the staging buffer.
     fn detile(&self, tiled: &[u8]) {
+        let desc = &self.layout.desc;
+        work::add_mode(
+            (
+                desc.swizzle.0,
+                desc.element_bytes,
+                desc.block > 1,
+                self.layout.slices > 1,
+                desc.dimension == victory_formats::texture::Dimension::Tex3d,
+            ),
+            tiled.len() as u64,
+        );
         self.dirty_levels
             .store(u32::MAX, std::sync::atomic::Ordering::Release);
         self.dirty.store(true, std::sync::atomic::Ordering::Release);
@@ -2161,6 +2178,7 @@ pub(crate) fn fingerprint_blank(at: u64, len: u64) -> (u64, bool) {
         let mut read = read.borrow_mut();
         read.resize(3 * WINDOW, 0);
         let mut take = |from: usize, bytes: usize| {
+            work::add(work::Kind::Looks, bytes as u64);
             if !no_prezero() {
                 read[..bytes].fill(0);
             }
@@ -2301,6 +2319,7 @@ pub(crate) fn compare_source(resource: This, first: u32) -> (bool, Option<Source
         if got == 0 {
             return (false, None);
         }
+        work::add(work::Kind::Compare, got as u64);
         let hash = digest(read);
         if hash != held {
             return (false, None);
