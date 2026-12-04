@@ -597,6 +597,26 @@ pub(crate) struct PageBatch {
 /// Bytes per mapped page.
 const PAGE: u64 = 64 << 10;
 
+/// `VICTORY_MAP_DRAIN_CARD=1`: a page-mapping copy drains the host queue
+/// (vkd3d's thread sends everything before it, and with it the driver's
+/// address mappings pending) only if it may leave something there shown to
+/// the card. A page bound hidden (`VICTORY_LAZY_HIDDEN`) or unmapped (left as
+/// it was) changes nothing a submission before it could pick up. Run engines
+/// (2026-12-04): the drain was most of the lane's 16.7 ms a frame for these
+/// in the seconds whose texture refreshes read over 10 MB.
+fn drain_for_card_only() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("VICTORY_MAP_DRAIN_CARD");
+        if on {
+            tracing::info!(
+                "page-mapping copies drain the host queue only when they show the card something (VICTORY_MAP_DRAIN_CARD)"
+            );
+        }
+        on
+    })
+}
+
 /// `CopyPageMappingsBatchX(count, batches, pool, pool pages, flags)`: maps
 /// pages of a pool (memory the title mapped physical pages into) at the
 /// batches' addresses. The title streams textures into pool pages
@@ -655,12 +675,34 @@ extern "system" fn copy_page_mappings(
             tracing::warn!(pool = format_args!("{pool:#x}"), "a page mapping failed")
         });
     }
+    let pages: u64 = gathered.iter().map(|&(_, _, len)| len / PAGE).sum();
+    let shows: Vec<(usize, usize)> = gathered
+        .iter()
+        .filter(|&&(_, from, _)| from != 0)
+        .map(|&(to, _, len)| (to as usize, len as usize))
+        .collect();
     let planned = plan(&gathered);
     let apply: Box<dyn FnOnce() + Send> = Box::new(move || {
-        let done = match crate::host::host() {
-            Some(host) => host.queue_drained(planned),
-            None => planned(),
+        let host = crate::host::host();
+        let drain = host.is_some()
+            && (!drain_for_card_only()
+                || shows
+                    .iter()
+                    .any(|&(to, len)| crate::um::lazy::binding_shows_card(to, len)));
+        let drain_us = match &host {
+            Some(host) if drain => host.drain_queue(),
+            _ => 0,
         };
+        crate::um::lazy::take_card_pages();
+        let began = crate::clock::Instant::now();
+        let done = planned();
+        crate::queuestats::note_mapping(
+            drain,
+            drain_us,
+            began.elapsed().as_micros() as u64,
+            pages,
+            crate::um::lazy::take_card_pages(),
+        );
         if !done {
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| tracing::warn!("a page mapping failed"));

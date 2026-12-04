@@ -144,6 +144,29 @@ fn wanted(page: usize) -> bool {
     WANT[page / 64].load(Ordering::Acquire) & 1 << (page % 64) != 0
 }
 
+thread_local! {
+    /// Pages this thread's [`bind`] calls left shown to the card since the
+    /// last [`take_card_pages`] (`VICTORY_QUEUE_STATS`: a page-mapping copy's).
+    static CARD_PAGES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// [`CARD_PAGES`] since the last call, and from zero again.
+pub(crate) fn take_card_pages() -> u64 {
+    CARD_PAGES.replace(0)
+}
+
+/// Whether [`bind`]ing `[at, at + len)` now could leave anything there shown
+/// to the card: always unless pages nothing asked for are bound hidden
+/// ([`hidden_until_wanted`]); then a page asked for ([`wanted`]), or one in a
+/// chunk with a mirror (the driver shows those whatever is asked:
+/// `plain_covers`).
+pub(crate) fn binding_shows_card(at: usize, len: usize) -> bool {
+    !hidden_until_wanted()
+        || (at..at.saturating_add(len))
+            .step_by(K64)
+            .any(|p| wanted(p >> 16) || super::mirrored_at(p as u64, K64 as u64))
+}
+
 /// `VICTORY_LAZY_HIDDEN=1`, with `VICTORY_BVH_HARDWARE=0`: a page bound
 /// lazily that nothing asked the card to read yet is mapped hidden from the
 /// card, and shown when something asks ([`want`], [`reveal`]), as before
@@ -522,6 +545,9 @@ pub fn bind(id: u32, offset: u64, len: usize, at: usize) -> Option<bool> {
         let shown = super::map(id, from, n * K64, base, protection);
         if shown {
             count(if seen { SEEN_AT_ONCE } else { NOT_SEEN }, n as u64);
+            if protection & HIDDEN == 0 {
+                CARD_PAGES.set(CARD_PAGES.get() + n as u64);
+            }
         }
         if !shown {
             super::unalias(base, n * K64);

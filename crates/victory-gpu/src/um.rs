@@ -1616,7 +1616,6 @@ pub(crate) fn card_bytes(at: usize, len: usize) -> usize {
     (pages * PTE).min(len)
 }
 
-#[cfg(feature = "diagnostics")]
 pub(crate) fn mirrored_at(at: u64, len: u64) -> bool {
     if !covers(at, len) {
         return false;

@@ -4445,8 +4445,18 @@ impl Host {
         number
     }
 
+    #[allow(dead_code)]
     pub(crate) fn queue_drained<T>(&self, f: impl FnOnce() -> T) -> T {
+        self.drain_queue();
+        f()
+    }
+
+    /// Waits until vkd3d has handed the driver everything given to the queue
+    /// so far (its thread's `vkQueueSubmit2`s, each with the driver's pending
+    /// address mappings); the microseconds that took.
+    pub(crate) fn drain_queue(&self) -> u64 {
         use windows::core::{GUID, HRESULT, Interface};
+        let began = crate::clock::Instant::now();
         const INTEROP: GUID = GUID::from_u128(0x39da4e09_bd1c_4198_9fae_86bbe3be41fd);
         type Lock =
             unsafe extern "system" fn(*mut std::ffi::c_void, *mut std::ffi::c_void) -> HRESULT;
@@ -4454,7 +4464,7 @@ impl Host {
         let mut interop: *mut std::ffi::c_void = std::ptr::null_mut();
         let found = unsafe { self.device.query(&INTEROP, &mut interop) };
         if found.is_err() || interop.is_null() {
-            return f();
+            return 0;
         }
         let (lock, unlock, release) = unsafe {
             let table = *(interop as *const *const usize);
@@ -4471,7 +4481,7 @@ impl Host {
             }
             release(interop);
         }
-        f()
+        began.elapsed().as_micros() as u64
     }
 
     /// Waits until everything in the air has landed ([`relay_worker`] lands

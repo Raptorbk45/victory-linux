@@ -104,6 +104,26 @@ pub(crate) fn note_present(kind: u32) {
     }
     add(&PRESENTS, kind, 1);
 }
+/// The title's page-mapping copies the lane did (`CopyPageMappings`): how
+/// many, of them those that drained the host queue first, microseconds
+/// draining and applying, pages mapped or unmapped, and pages left shown to
+/// the card. Run engines (2026-12-04): 2.7 a frame in the seconds whose
+/// texture refreshes read over 10 MB, 16.7 ms of the lane's, with the
+/// driver's address mappings 16.4 ms a frame on vkd3d's thread.
+static MAPPINGS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+
+pub(crate) fn note_mapping(drained: bool, drain_us: u64, apply_us: u64, pages: u64, card: u64) {
+    if level() == 0 {
+        return;
+    }
+    for (sum, value) in MAPPINGS
+        .iter()
+        .zip([1, u64::from(drained), drain_us, apply_us, pages, card])
+    {
+        sum.fetch_add(value, Relaxed);
+    }
+}
+
 pub(crate) fn note_map(kind: u32) {
     if level() == 0 {
         return;
@@ -250,6 +270,16 @@ pub(crate) fn line(frames: f64) {
         c[1],
         c[2],
         c[3]
+    );
+    let m: Vec<f64> = MAPPINGS.iter().map(take).collect();
+    tracing::info!(
+        "page-mapping copies per frame (VICTORY_QUEUE_STATS): {:.2}, {:.2} of them after draining the host queue; {:.2} ms draining, {:.2} ms applying; {:.0} pages, {:.0} of them shown to the card",
+        m[0],
+        m[1],
+        m[2] / 1000.0,
+        m[3] / 1000.0,
+        m[4],
+        m[5]
     );
 }
 
