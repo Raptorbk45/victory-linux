@@ -338,6 +338,26 @@ fn bake_sources_only() -> bool {
     *ON.get_or_init(|| crate::switch::on("VICTORY_BAKE_SOURCES_ONLY"))
 }
 
+/// `VICTORY_BAKE_PASS_MS=<ms>` (1 to 1500): the time the broad pass over
+/// textures picked by index takes before a draw of the title's decoration
+/// bake, when that bake's sources were all found (they are brought exactly
+/// after the pass). Unset: what is left of 1.5 s a frame, as before. In play
+/// those passes took 120 to 250 ms each, and the seconds under 20 fps with
+/// the scene still were those with them.
+fn bake_pass_ms() -> Option<u64> {
+    static ON: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let ms = std::env::var("VICTORY_BAKE_PASS_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|ms| (1..=1500).contains(ms));
+        if let Some(ms) = ms {
+            tracing::info!(ms, "decoration bakes: the broad pass before a bake with its sources all found takes at most this many ms (VICTORY_BAKE_PASS_MS)");
+        }
+        ms
+    })
+}
+
 const BAKE_READ_FAILED: u8 = 1;
 const BAKE_TRUNCATED: u8 = 2;
 const BAKE_SOURCE_OVERFLOW: u8 = 4;
@@ -3799,7 +3819,7 @@ impl State {
         // Discover without touching host resources. Incomplete discovery
         // keeps the broad pass first. A failed early preparation also
         // keeps the broad pass, but its source work isn't repeated.
-        let discovery = (budget.is_some() && is_bake && bake_sources_only())
+        let discovery = (budget.is_some() && is_bake && (bake_sources_only() || bake_pass_ms().is_some()))
             .then(|| self.bake_sources(p, heap));
         let sources = if let Some(found) = &discovery && found.issues == 0 && !found.slots.is_empty() {
             crate::texture::BAKING.set(true);
@@ -3812,6 +3832,15 @@ impl State {
             note_bake_fast_path(frame, found.issues, skip, found.slots.len(), began.elapsed().as_micros() as u64);
         }
         let budget = budget.filter(|_| !skip);
+        // `VICTORY_BAKE_PASS_MS`: with the bake's sources all found (and
+        // brought exactly after the pass), the broad pass before it gets
+        // at most this many ms instead of what is left of the frame's 1.5 s.
+        let budget = budget.map(|(ms, bytes)| match (bake_pass_ms(), &discovery) {
+            (Some(cap), Some(found)) if found.issues == 0 && !found.slots.is_empty() => {
+                (ms.min(cap), bytes)
+            }
+            _ => (ms, bytes),
+        });
         crate::texture::BAKING.set(bake);
         if let Some(budget) = budget {
             let n = EARLY_TEXTURE_PASSES[usize::from(bake)].fetch_add(1, Ordering::Relaxed) + 1;
