@@ -18,6 +18,7 @@
 pub(crate) mod action_memory;
 pub(crate) mod ahead;
 pub(crate) mod ledger;
+pub(crate) mod streamed;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
@@ -83,6 +84,12 @@ pub(crate) struct Staging {
     /// How many bytes of the texture's memory were mapped when a list last
     /// recorded an upload of it (0: not asked).
     expected: std::sync::atomic::AtomicU64,
+    /// The frame shown in which a check at submission first put it off,
+    /// plus one; 0: not put off ([`Staging::refresh_or_defer`]).
+    put_off: std::sync::atomic::AtomicU64,
+    /// An upload of it was recorded for a draw of a decoration bake: never
+    /// put off ([`streamed`]).
+    bake_source: std::sync::atomic::AtomicBool,
 }
 
 /// What a texture's staging buffer holds: the hash of the memory detiled
@@ -1245,6 +1252,10 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
         staging.once.store(false, Relaxed);
     }
     staging.used.store(crate::host::moment(), Relaxed);
+    if BAKING.get() {
+        // A draw of a decoration bake reads it: never put off ([`streamed`]).
+        staging.bake_source.store(true, Relaxed);
+    }
     {
         let there = match picking {
             Some(there) if there != u64::MAX => there,
@@ -1813,6 +1824,11 @@ impl Staging {
     /// Detiles the texture memory into the staging buffer if it changed
     /// since the last time (and is mapped at all).
     pub(crate) fn refresh(&self) {
+        let _ = self.refresh_read();
+    }
+
+    /// [`Staging::refresh`]; the bytes of title memory read.
+    fn refresh_read(&self) -> usize {
         use std::sync::atomic::Ordering::Relaxed;
         let started = crate::clock::Instant::now();
         let _texture = crate::timeline::span("a texture's refresh");
@@ -1820,6 +1836,39 @@ impl Staging {
         let preparing = &crate::host::PREPARING;
         preparing[2].fetch_add(started.elapsed().as_micros() as u64, Relaxed);
         preparing[3].fetch_add(read as u64, Relaxed);
+        self.put_off.store(0, Relaxed);
+        read
+    }
+
+    /// [`Staging::refresh`] at a submission, or, past the frame's budget of
+    /// `VICTORY_STREAMED_REFRESH_MB` ([`streamed`]), nothing for now. A
+    /// texture whose host copy holds what its staging buffer holds (uploaded,
+    /// and not detiled since) uploads nothing when it is not checked, as when
+    /// a check finds nothing changed: the card goes on sampling the whole of
+    /// the last upload. What was written stays noted (`last` is left as it
+    /// is) for the check of a later submission. Unset, the same as `refresh`.
+    pub(crate) fn refresh_or_defer(&self) {
+        use std::sync::atomic::Ordering::{Acquire, Relaxed};
+        let budget = streamed::refresh_budget();
+        if let Some(budget) = budget.filter(|&b| b > 0) {
+            let eligible = self.uploaded.load(Acquire)
+                && !self.dirty.load(Acquire)
+                && !self.once.load(Relaxed)
+                && !self.bake_source.load(Relaxed);
+            let since = self.put_off.load(Relaxed).checked_sub(1);
+            if streamed::check(budget, eligible, since, self.memory as usize, self.read)
+                == streamed::Check::Later
+            {
+                if since.is_none() {
+                    self.put_off.store(streamed::frame() + 1, Relaxed);
+                }
+                return;
+            }
+        }
+        let read = self.refresh_read();
+        if budget.is_some() {
+            streamed::note_read(read, self.once.load(Relaxed));
+        }
     }
 
     /// Returns the bytes of title memory read.
@@ -2553,6 +2602,8 @@ fn staging(
         uploaded: std::sync::atomic::AtomicBool::new(false),
         used: std::sync::atomic::AtomicU64::new(crate::host::moment()),
         expected: std::sync::atomic::AtomicU64::new(0),
+        put_off: std::sync::atomic::AtomicU64::new(0),
+        bake_source: std::sync::atomic::AtomicBool::new(false),
     });
     map.insert(resource as usize, s.clone());
     Some(s)

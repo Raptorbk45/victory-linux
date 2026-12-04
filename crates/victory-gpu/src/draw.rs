@@ -3867,6 +3867,7 @@ impl State {
         // what title memory holds.
         crate::texture::BAKING.set(is_bake);
         if is_bake {
+            crate::texture::streamed::bake_seen();
             let n = sources.unwrap_or_else(|| {
                 let found = discovery.filter(|found| found.issues == 0)
                     .unwrap_or_else(|| self.bake_sources(p, heap));

@@ -7248,7 +7248,7 @@ impl Batch {
         crate::shadow::wide_each(spans.len() + due.len(), move |i| {
             // The textures first: they are the longer pieces.
             let Some(i) = i.checked_sub(due.len()) else {
-                due[i].refresh();
+                due[i].refresh_or_defer();
                 return;
             };
             let (shadow, from, to) = &spans[i];
@@ -7307,7 +7307,9 @@ impl Batch {
     /// The textures due are brought up to date.
     fn refresh_textures(&mut self) {
         if self.due.len() < 2 {
-            self.due.drain(..).for_each(|staging| staging.refresh());
+            self.due
+                .drain(..)
+                .for_each(|staging| staging.refresh_or_defer());
             return;
         }
         let _textures = crate::timeline::span("textures brought up to date");
@@ -7315,7 +7317,7 @@ impl Batch {
         let started = crate::clock::Instant::now();
         let before = PREPARING[2].load(Ordering::Relaxed);
         let due = std::mem::take(&mut self.due);
-        crate::shadow::wide_each(due.len(), move |i| due[i].refresh());
+        crate::shadow::wide_each(due.len(), move |i| due[i].refresh_or_defer());
         let summed = PREPARING[2].load(Ordering::Relaxed).saturating_sub(before);
         PREPARING[2].fetch_sub(
             summed.saturating_sub(started.elapsed().as_micros() as u64),
@@ -8014,6 +8016,7 @@ impl Meter {
     /// Counts a presented frame.
     fn frame(&mut self, hwnd: HWND) {
         crate::texture::action_memory::line();
+        crate::texture::streamed::shown();
         #[cfg(feature = "diagnostics")]
         tracing::debug!(target: "victory_gpu::frame", token = crate::frame::current(), "present");
         #[cfg(feature = "diagnostics")]
@@ -8092,6 +8095,7 @@ impl Meter {
             #[cfg(feature = "diagnostics")]
             split_line(frames);
             crate::texture::ledger::line(frames);
+            crate::texture::streamed::line(frames);
             {
                 let [own, asking, all] = [0, 1, 2].map(|i| {
                     crate::texture::REFRESH_WAITS[i].swap(0, Ordering::Relaxed) as f64

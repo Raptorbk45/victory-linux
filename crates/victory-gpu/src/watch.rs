@@ -2680,6 +2680,7 @@ pub fn stream_completed(at: usize, len: usize) {
     if len == 0 {
         return;
     }
+    crate::texture::streamed::note_streamed(at, len);
     writing(at, len);
     crate::inplace::texture_write(at, len, "storage");
 }

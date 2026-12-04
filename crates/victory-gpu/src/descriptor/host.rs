@@ -2369,31 +2369,61 @@ impl HostHeap {
     /// tables read are left to their draws. Returns how many it made due.
     fn written_slots(&self, ranges: impl Iterator<Item = (u64, u64)>, frame: u64) -> usize {
         use std::sync::atomic::Ordering::Relaxed;
+        // `VICTORY_STREAMED_SLOT_DELAY` (`crate::texture::streamed`): the
+        // slots of memory a DirectStorage request just completed into are
+        // due that many frames later; more writes meanwhile make them due no
+        // later (`TextureQueue::changed` keeps the earlier due), so a texture
+        // streamed in over several requests is uploaded once for them all.
+        let delay = crate::texture::streamed::slot_delay();
+        let mut later: Vec<u32> = Vec::new();
         let mut slots: Vec<u32> = {
             let placed = self.placed.lock().unwrap_or_else(|e| e.into_inner());
-            ranges
-                .flat_map(|(start, end)| placed.slots_holding(start, end))
-                .collect()
+            let mut slots = Vec::new();
+            for (start, end) in ranges {
+                let found = placed.slots_holding(start, end);
+                if delay != 0
+                    && crate::texture::streamed::streamed_just(
+                        start as usize,
+                        end.saturating_sub(start) as usize,
+                    )
+                {
+                    later.extend(found);
+                } else {
+                    slots.extend(found);
+                }
+            }
+            slots
         };
         slots.sort_unstable();
         slots.dedup();
+        later.sort_unstable();
+        later.dedup();
+        // (One written otherwise too is due at once.)
+        later.retain(|slot| slots.binary_search(slot).is_err());
         slots.retain(|&slot| !self.tabled_lately(slot, frame));
-        let held = slots.len();
+        later.retain(|&slot| !self.tabled_lately(slot, frame));
+        let held = slots.len() + later.len();
         let mut textures = self.textures.lock().unwrap_or_else(|e| e.into_inner());
         // Uploaded before: out of the queue, or in it after an upload (in
         // part, or whole and being looked at again).
-        slots.retain(|slot| {
+        let uploaded = |slot: &u32| {
             textures
                 .slots
                 .get(slot)
                 .is_none_or(|w| w.mapped > 0 || w.checked.2 != 0)
-        });
+        };
+        slots.retain(uploaded);
+        later.retain(uploaded);
         CONTENT_SLOTS[0].fetch_add(held as u64, Relaxed);
-        CONTENT_SLOTS[1].fetch_add(slots.len() as u64, Relaxed);
+        CONTENT_SLOTS[1].fetch_add((slots.len() + later.len()) as u64, Relaxed);
         for &slot in &slots {
             textures.changed(slot, frame, frame);
         }
-        slots.len()
+        for &slot in &later {
+            textures.changed(slot, frame, frame + delay);
+        }
+        crate::texture::streamed::note_slots_delayed(later.len());
+        slots.len() + later.len()
     }
 
     /// Whether host slot `index` is made from the very record the title
