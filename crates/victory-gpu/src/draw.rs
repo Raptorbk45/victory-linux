@@ -2132,6 +2132,7 @@ impl State {
         if crate::pipeline::family_skipped(self.pipeline as This) {
             return false;
         }
+        crate::pipeline::count_family(self.pipeline as This);
         let Some(p) = self.draw_pipeline() else {
             self.probe(if indexed { "indexed" } else { "draw" });
             return false;
@@ -4788,6 +4789,7 @@ impl State {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             return;
         }
+        crate::pipeline::count_family(self.pipeline as This);
         // The ray-tracing structure builder's stages run all or none.
         if crate::pipeline::is_builder(self.pipeline as This) && !crate::pipeline::builder_runs() {
             DROPPED.fetch_add(1, Ordering::Relaxed);
@@ -6106,6 +6108,7 @@ impl State {
         if crate::pipeline::family_skipped(self.pipeline as This) {
             return false;
         }
+        crate::pipeline::count_family(self.pipeline as This);
         if crate::pipeline::is_builder(self.pipeline as This) && !crate::pipeline::builder_runs() {
             return false;
         }

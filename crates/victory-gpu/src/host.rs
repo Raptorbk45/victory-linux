@@ -8182,6 +8182,7 @@ impl Meter {
                 crate::waits::quiet_line(frames);
                 crate::waits::census_line(frames);
                 crate::waits::skip_reload();
+                crate::waits::family_line(frames);
             }
             if !five {
                 return;

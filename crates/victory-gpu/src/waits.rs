@@ -571,6 +571,67 @@ pub(crate) fn family_skipped(family: u32) -> bool {
         .is_some_and(|skip| skip.load(std::sync::atomic::Ordering::Relaxed))
 }
 
+/// `VICTORY_FAMILY_COUNT=1`: the draws and dispatches recorded are counted
+/// by the family of the pipeline's main program ([`family_count`]), and a
+/// `family calls` line each second names the fifteen with the most
+/// ([`family_line`]). A measurement: what makes a frame heavy when the
+/// scene on screen does not change.
+#[cfg(windows)]
+pub(crate) fn family_count_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_FAMILY_COUNT").is_some_and(|v| v == "1"))
+}
+
+/// By family number: calls since the last [`family_line`].
+#[cfg(windows)]
+static FAMILY_CALLS: [std::sync::atomic::AtomicU64; SKIPS] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; SKIPS];
+
+/// One call of a pipeline whose main program is of `family`.
+#[cfg(windows)]
+pub(crate) fn family_count(family: u32) {
+    if let Some(n) = FAMILY_CALLS.get(family as usize) {
+        n.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// With the line of each second: the fifteen families with the most calls,
+/// a frame, and all calls a frame.
+#[cfg(windows)]
+pub(crate) fn family_line(frames: f64) {
+    if !family_count_on() {
+        return;
+    }
+    let counts: Vec<(usize, u64)> = FAMILY_CALLS
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (i, n.swap(0, std::sync::atomic::Ordering::Relaxed)))
+        .filter(|&(_, n)| n > 0)
+        .collect();
+    let all: u64 = counts.iter().map(|&(_, n)| n).sum();
+    let mut top = counts;
+    top.sort_by(|a, b| b.1.cmp(&a.1));
+    let names = FAMILIES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let frames = frames.max(1.0);
+    let listed: Vec<String> = top
+        .iter()
+        .take(15)
+        .map(|&(i, n)| {
+            format!(
+                "{}={:.0}",
+                names.get(i).map_or("?", String::as_str),
+                n as f64 / frames
+            )
+        })
+        .collect();
+    tracing::info!(
+        target: "stats",
+        calls = crate::two(all as f64 / frames),
+        top = listed.join(" ").as_str(),
+        "family calls"
+    );
+}
+
 #[cfg(windows)]
 pub(crate) fn precise() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

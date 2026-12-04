@@ -129,6 +129,24 @@ pub(crate) fn family_skipped(this: This) -> bool {
             .any(|shader| crate::waits::family_skipped(shader.family))
 }
 
+/// With `VICTORY_FAMILY_COUNT=1`: one call of `this`, counted by the family
+/// of its main program (the first that is not a pixel program, else the
+/// first) (`crate::waits::family_line`).
+#[cfg(windows)]
+pub(crate) fn count_family(this: This) {
+    if !crate::waits::family_count_on() || this.is_null() {
+        return;
+    }
+    let shaders = &pipeline(this).shaders;
+    if let Some(main) = shaders
+        .iter()
+        .find(|s| s.stage != "pixel")
+        .or_else(|| shaders.first())
+    {
+        crate::waits::family_count(main.family);
+    }
+}
+
 /// The shared container for `bytes`.
 fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
     let full = blake3::hash(bytes);
