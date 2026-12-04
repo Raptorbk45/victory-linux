@@ -1038,6 +1038,27 @@ mod tests {
 
     /// What is there of a range some of whose pages are not: those bytes,
     /// counted, and zeros for the rest, whatever the buffer held.
+    /// `VICTORY_NO_PREZERO`: the bytes a read leaves as without the switch are
+    /// the same with it, whether every byte has a run or only some do.
+    #[test]
+    fn gaps_are_zeroed_with_and_without_prezero() {
+        const START: usize = 0x1000;
+        const LEN: usize = 0x100;
+        let runs = [(0x1010, 0x10), (0x1040, 0x10)];
+        let mut without = vec![0xAAu8; LEN];
+        without.fill(0);
+        let mut with = vec![0xAAu8; LEN];
+        super::zero_uncovered(&mut with, START, &runs);
+        for &(from, n) in &runs {
+            without[from - START..from - START + n].fill(0x5A);
+            with[from - START..from - START + n].fill(0x5A);
+        }
+        assert_eq!(without, with);
+        let mut empty = vec![0xAAu8; LEN];
+        super::zero_uncovered(&mut empty, START, &[]);
+        assert!(empty.iter().all(|&b| b == 0));
+    }
+
     #[test]
     fn what_is_there_is_read_and_the_rest_is_zeros() {
         use windows_sys::Win32::System::Memory::*;
@@ -7642,13 +7663,34 @@ pub(crate) fn read_into(src: *const u8, dst: &mut [u8]) -> bool {
 /// reads). What the runtime's record says is mapped is read in one go each,
 /// and by pieces where that fails; memory it has no record of by pieces.
 #[track_caller]
+fn zero_uncovered(dst: &mut [u8], start: usize, runs: &[(usize, usize)]) {
+    let mut at = start;
+    for &(from, n) in runs {
+        if from > at {
+            dst[at - start..from - start].fill(0);
+        }
+        at = at.max(from + n);
+    }
+    if at < start + dst.len() {
+        dst[at - start..].fill(0);
+    }
+}
+
 pub(crate) fn read_there(src: *const u8, dst: &mut [u8]) -> usize {
-    dst.fill(0);
+    let lean = crate::texture::no_prezero();
+    if !lean {
+        dst.fill(0);
+    }
     let (start, len) = (src as usize, dst.len());
     let mut got = 0;
     let mut runs = crate::inplace::shown_runs(start, len);
     if runs.is_empty() {
         runs.push((start, len));
+    }
+    if lean {
+        // Only what no run covers (runs are in order, inside [start, start+len)):
+        // each run is read or zeroed below.
+        zero_uncovered(dst, start, &runs);
     }
     for (at, n) in runs {
         let piece = &mut dst[at - start..at - start + n];
@@ -8158,6 +8200,7 @@ impl Meter {
             split_line(frames);
             crate::texture::ledger::line(frames);
             crate::texture::streamed::line(frames);
+            crate::draw::index_pass_line(frames);
             {
                 let [own, asking, all] = [0, 1, 2].map(|i| {
                     crate::texture::REFRESH_WAITS[i].swap(0, Ordering::Relaxed) as f64

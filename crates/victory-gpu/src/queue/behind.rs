@@ -975,8 +975,9 @@ static STOOD: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 /// over 10 MB a frame it was 30.6 ms a frame against 19.8, and the lane's time
 /// was the frame's.
 static WORKED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
-static STANDING: Mutex<Option<(Instant, usize, usize)>> = Mutex::new(None);
+static STANDING: Mutex<Option<(Instant, usize, usize, u64)>> = Mutex::new(None);
 static STOOD_AT: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
+static STOOD_PASS: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(feature = "diagnostics")]
 thread_local! {
@@ -992,7 +993,12 @@ fn standing(kind: (usize, usize)) {
     }
     let mut standing = STANDING.lock().unwrap_or_else(|e| e.into_inner());
     if standing.is_none() {
-        *standing = Some((Instant::now(), kind.0, kind.1));
+        *standing = Some((
+            Instant::now(),
+            kind.0,
+            kind.1,
+            crate::draw::inline_pass_clock(),
+        ));
     }
 }
 
@@ -1001,12 +1007,17 @@ fn stood() {
     if crate::queuestats::level() == 0 {
         return;
     }
-    let Some((since, kind, fence)) = STANDING.lock().unwrap_or_else(|e| e.into_inner()).take()
+    let Some((since, kind, fence, pass0)) =
+        STANDING.lock().unwrap_or_else(|e| e.into_inner()).take()
     else {
         return;
     };
     let us = since.elapsed().as_micros() as u64;
     STOOD[kind.min(3)].fetch_add(us, Relaxed);
+    STOOD_PASS.fetch_add(
+        crate::draw::inline_pass_clock().saturating_sub(pass0),
+        Relaxed,
+    );
     if kind == 0 {
         let mut at = STOOD_AT.lock().unwrap_or_else(|e| e.into_inner());
         match at.iter_mut().find(|(f, _)| *f == fence) {
@@ -1335,6 +1346,7 @@ pub(super) fn line(frames: f64) {
             value_ms = crate::two(value),
             lists_ms = crate::two(lists),
             other_ms = crate::two(other),
+            pass_ms = crate::two(STOOD_PASS.swap(0, Relaxed) as f64 / 1000.0 / frames),
             worked_send_ms = crate::two(sent),
             worked_map_ms = crate::two(mapped),
             worked_present_ms = crate::two(presented),

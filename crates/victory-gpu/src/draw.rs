@@ -2313,6 +2313,7 @@ impl State {
             {
                 #[cfg(feature = "diagnostics")]
                 let mut first_lap = sub::Lap::new();
+                let _p = inline_pass();
                 self.heap_textures(list, canon.heap(), canon.host);
                 #[cfg(feature = "diagnostics")]
                 first_lap.mark(sub::BI_FIRST);
@@ -3513,7 +3514,10 @@ impl State {
         #[cfg(feature = "diagnostics")]
         let refreshed = crate::clock::Instant::now();
         stage.next("the heap pass: textures");
-        self.heap_textures(list, heap, host);
+        {
+            let _p = inline_pass();
+            self.heap_textures(list, heap, host);
+        }
         stage.end();
         #[cfg(feature = "diagnostics")]
         HEAP_SPLIT[2].fetch_add(refreshed.elapsed().as_nanos() as u64, Ordering::Relaxed);
@@ -3858,6 +3862,7 @@ impl State {
                 );
             }
             PASS_BUDGET.set(Some((budget.0, budget.1, bake)));
+            let _p = inline_pass();
             self.heap_textures(list, heap, host);
             PASS_BUDGET.set(None);
         }
@@ -7005,6 +7010,55 @@ fn texture_pass_mb() -> Option<u64> {
         }
         mb
     })
+}
+
+/// Microseconds a pass over textures picked by index ran inline (on a
+/// translating thread), so far, and since when the ones running now run.
+static INLINE: std::sync::Mutex<(u32, u64, u64)> = std::sync::Mutex::new((0, 0, 0)); // (running, since_us, total_us)
+fn now_us() -> u64 {
+    static T0: std::sync::OnceLock<crate::clock::Instant> = std::sync::OnceLock::new();
+    T0.get_or_init(crate::clock::Instant::now).elapsed().as_micros() as u64
+}
+/// The time passes ran inline, up to now (a clock that runs while one runs).
+pub(crate) fn inline_pass_clock() -> u64 {
+    let g = INLINE.lock().unwrap_or_else(|e| e.into_inner());
+    g.2 + if g.0 > 0 { now_us().saturating_sub(g.1) } else { 0 }
+}
+pub(crate) struct InlinePass(crate::clock::Instant);
+pub(crate) fn inline_pass() -> InlinePass {
+    let mut g = INLINE.lock().unwrap_or_else(|e| e.into_inner());
+    if g.0 == 0 { g.1 = now_us(); }
+    g.0 += 1;
+    InlinePass(crate::clock::Instant::now())
+}
+impl Drop for InlinePass {
+    fn drop(&mut self) {
+        let mut g = INLINE.lock().unwrap_or_else(|e| e.into_inner());
+        g.0 -= 1;
+        if g.0 == 0 { let now = now_us(); g.2 += now.saturating_sub(g.1); }
+        drop(g);
+        index_pass_note(0, self.0.elapsed().as_micros() as u64);
+    }
+}
+/// Per frame: inline µs, aside µs, applied µs, inline passes, aside passes, items applied.
+static INDEX_PASS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+fn index_pass_note(kind: usize, us: u64) {
+    INDEX_PASS[kind].fetch_add(us, Ordering::Relaxed);
+    if kind < 2 { INDEX_PASS[3 + kind].fetch_add(1, Ordering::Relaxed); }
+}
+pub(crate) fn index_pass_line(frames: f64) {
+    let v: Vec<u64> = INDEX_PASS.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+    if v.iter().all(|&x| x == 0) { return; }
+    tracing::info!(
+        target: "stats",
+        inline_ms = crate::two(v[0] as f64 / 1000.0 / frames),
+        aside_ms = crate::two(v[1] as f64 / 1000.0 / frames),
+        applied_ms = crate::two(v[2] as f64 / 1000.0 / frames),
+        inline_passes = crate::two(v[3] as f64 / frames),
+        aside_passes = crate::two(v[4] as f64 / frames),
+        applied = crate::two(v[5] as f64 / frames),
+        "index_pass"
+    );
 }
 
 /// Per-frame texture staging byte budget scaled from the adapter's local VRAM

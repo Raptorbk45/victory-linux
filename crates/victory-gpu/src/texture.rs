@@ -1148,6 +1148,14 @@ thread_local! {
     pub(crate) static PICKING: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
+/// `VICTORY_NO_PREZERO=1`: buffers about to be filled by a read of title
+/// memory are not zeroed first; what cannot be read is zeroed by the read
+/// itself (`host::copy_mapped`, `host::read_there`). Off by default.
+pub(crate) fn no_prezero() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_NO_PREZERO"))
+}
+
 /// A 128-bit digest of `bytes`, to tell a texture's memory changed: four
 /// lanes of folded multiplications over 64 bytes at a time. (Not a
 /// cryptographic one, which took 0.27 ms a megabyte, four times the detiling
@@ -2153,7 +2161,10 @@ pub(crate) fn fingerprint_blank(at: u64, len: u64) -> (u64, bool) {
         let mut read = read.borrow_mut();
         read.resize(3 * WINDOW, 0);
         let mut take = |from: usize, bytes: usize| {
-            read[..bytes].fill(0);
+            if !no_prezero() {
+                read[..bytes].fill(0);
+            }
+            // (`copy_mapped` writes every byte: read, or zero where unreadable.)
             crate::host::copy_mapped(
                 read.as_mut_ptr(),
                 (at as usize + from) as *const u8,
