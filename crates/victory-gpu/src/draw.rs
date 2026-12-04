@@ -2313,6 +2313,8 @@ impl State {
             {
                 #[cfg(feature = "diagnostics")]
                 let mut first_lap = sub::Lap::new();
+                LEAD_US.fetch_add(now_us().saturating_sub(FRAME_BEGAN_US.load(Ordering::Relaxed)), Ordering::Relaxed);
+                LEAD_N.fetch_add(1, Ordering::Relaxed);
                 let _p = inline_pass();
                 self.heap_textures(list, canon.heap(), canon.host);
                 #[cfg(feature = "diagnostics")]
@@ -7040,6 +7042,11 @@ impl Drop for InlinePass {
         index_pass_note(0, self.0.elapsed().as_micros() as u64);
     }
 }
+static FRAME_BEGAN_US: AtomicU64 = AtomicU64::new(0);
+pub(crate) fn frame_began() { FRAME_BEGAN_US.store(now_us(), Ordering::Relaxed); }
+static LEAD_US: AtomicU64 = AtomicU64::new(0);
+static LEAD_N: AtomicU64 = AtomicU64::new(0);
+
 /// Per frame: inline µs, aside µs, applied µs, inline passes, aside passes, items applied.
 static INDEX_PASS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 fn index_pass_note(kind: usize, us: u64) {
@@ -7048,7 +7055,9 @@ fn index_pass_note(kind: usize, us: u64) {
 }
 pub(crate) fn index_pass_line(frames: f64) {
     let v: Vec<u64> = INDEX_PASS.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
-    if v.iter().all(|&x| x == 0) { return; }
+    let lead_us = LEAD_US.swap(0, Ordering::Relaxed);
+    let lead_n = LEAD_N.swap(0, Ordering::Relaxed);
+    if v.iter().all(|&x| x == 0) && lead_n == 0 { return; }
     tracing::info!(
         target: "stats",
         inline_ms = crate::two(v[0] as f64 / 1000.0 / frames),
@@ -7057,6 +7066,7 @@ pub(crate) fn index_pass_line(frames: f64) {
         inline_passes = crate::two(v[3] as f64 / frames),
         aside_passes = crate::two(v[4] as f64 / frames),
         applied = crate::two(v[5] as f64 / frames),
+        lead_ms = crate::two(lead_us as f64 / 1000.0 / lead_n.max(1) as f64),
         "index_pass"
     );
 }
