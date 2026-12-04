@@ -36,6 +36,13 @@ The full tool and `pkg-config` lists are in [docs/BUILD.md](docs/BUILD.md).
 `wine` is required when Proton is not used. Proton is auto-detected unless
 `USE_SYSTEM_WINE=1`; `PROTON=` overrides the detection.
 
+**Put the game on an NVMe drive.** The title streams its world all the time.
+On a SATA SSD the streaming waited for the drive in every scene change and
+fast turn (things loading in pieces, long frames); moving the game to an
+NVMe drive gave 8 to 16 % more frame rate at the same draws on the machine
+below, and the pop-in mostly went away: [docs/storage-2026-12-04.md](docs/storage-2026-12-04.md).
+`GAME=` in `run.conf` can point anywhere.
+
 ## Build and update
 
 `setup.sh` fetches and builds Mesa, vkd3d-proton, a patched Wine server (unless
@@ -147,6 +154,9 @@ defaults (below). Tested on a Ryzen 5 5600X (6C/12T), 32 GB DDR4, Radeon RX
 
 What was measured and what is still open:
 
+- [docs/storage-2026-12-04.md](docs/storage-2026-12-04.md): the game on a
+  SATA SSD held the streaming back; on NVMe, 8 to 16 % more frame rate at
+  the same draws and the pop-in mostly gone.
 - [docs/profiling-2026-12-02.md](docs/profiling-2026-12-02.md): the runs of
   2 and 3 December 2026, what each default gave, what was ruled out.
 - [docs/shader-cost-2026-12-03.md](docs/shader-cost-2026-12-03.md): the

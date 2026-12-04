@@ -413,3 +413,11 @@ are what makes each piece dear. The length of the code is measured now:
 the console's in instructions (main geometry 3.9, shadows 3.6, characters'
 compute 2.2, pixel shaders 2.9). The hair program's "2.2 times" above was
 the count out of the translator; its final code is 1.8 to 2.0 times.
+
+## Added on 4 December: the drive
+
+"Streaming from disk" above ruled the streaming out by a mean over the run
+(1.6 ms a request). It was wrong: the mean hid the bursts, in which the SATA
+SSD the game sat on was at its limit and requests waited up to 2 s. Moved to
+NVMe: 8 to 16 % more frame rate at the same draws and the pop-in mostly
+gone. `docs/storage-2026-12-04.md`.
