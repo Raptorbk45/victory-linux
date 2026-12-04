@@ -174,6 +174,7 @@ shows `run.conf.default`'s values as the defaults, not these.
 | `VICTORY_LOW_SHADOWS=1024`, `VICTORY_SHADOW_CASCADES=2`, `VICTORY_WORLD_DIST_SCALE=0.45`, `VICTORY_LOW_VOLUMETRIC=1`, `VICTORY_VOLUMETRIC_QUALITY=2`, `VICTORY_TREE_QUALITY=2` | The title's engine settings, the "medium" of upstream pull request 211. An empty value (`VICTORY_LOW_SHADOWS=`) leaves one at the title's own |
 | `VICTORY_LATE_FENCE=1` | Upstream pull request 212 (`0` turns it off) |
 | `VICTORY_RESERVE_RELEASE=1` | The room kept for render targets goes back to textures 20 s into the world: some 1.9 GB more of textures on a 12 GiB card with the Series S profile, fewer long frames in the shootout (`0` turns it off) |
+| `VICTORY_RECORD_PLACES=1`, `VICTORY_RECORD_RANGES=1` | Upstream pull request 329: a buffer's range and a texture's places come from its record, one dependent load less before the data. On the RX 7700 XT, 4 to 8 % less time a frame at the same draws in the boat and jail scenes (one run of 2.6 minutes) |
 | `VICTORY_FRAME_INTERVAL_MS=0` | No frame wait of ours (`33.333` for a steady 30; empty or `title` for the title's interval, upstream's default) |
 
 A preset (`VICTORY_PRESET`) sets several of these rows again (LOD, engine

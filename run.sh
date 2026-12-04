@@ -111,6 +111,10 @@ export VICTORY_LOW_VOLUMETRIC=1 VICTORY_VOLUMETRIC_QUALITY=2 VICTORY_TREE_QUALIT
 # The room kept for render targets goes back to textures (the Series S
 # profile's targets never reach the size that gives it back otherwise).
 export VICTORY_RESERVE_RELEASE=1
+# Upstream pull request 329: shaders take a buffer's range and a texture's
+# places from its record (one dependent load less before the data). Measured
+# here: 4 to 8 % less time a frame at the same draws.
+export VICTORY_RECORD_PLACES=1 VICTORY_RECORD_RANGES=1
 # With ./setup.sh fsr4: the PC's FSR 4 serves the title's own FidelityFX
 # (Series S: 720p -> 1080p), as measured; without it the Series S profile
 # keeps the title's own upscaler (6), upstream's default.
