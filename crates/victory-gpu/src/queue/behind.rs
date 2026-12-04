@@ -732,6 +732,12 @@ impl Work for Job {
 
     fn go(self, forced: bool) {
         let began = Instant::now();
+        let kind = match self {
+            Job::Run(..) | Job::Joined(..) => 0,
+            Job::Map(..) => 1,
+            Job::Present(..) => 2,
+            _ => 3,
+        };
         let _doing = crate::timeline::span(match self {
             Job::Run(..) => "the line: a submission",
             Job::Joined(..) => "the line: submissions joined",
@@ -815,7 +821,11 @@ impl Work for Job {
         }
         // (The mark was this submission's alone.)
         crate::port_journal::set_mark(0);
-        STATS[BUSY].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
+        let us = began.elapsed().as_micros() as u64;
+        STATS[BUSY].fetch_add(us, Relaxed);
+        if crate::queuestats::level() != 0 {
+            WORKED[kind].fetch_add(us, Relaxed);
+        }
     }
 }
 
@@ -827,6 +837,14 @@ static LANE: Lane<Job> = Lane::new();
 /// anything else ([`Work::ask_kind`]); when it began standing and at what;
 /// and the fences it stood at, with the microseconds at each.
 static STOOD: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// `VICTORY_QUEUE_STATS`: since the last line, microseconds the lane worked
+/// ([`Job::go`]) by what: submissions (alone or joined), the title's mappings
+/// (`Job::Map`), presents, and the rest. The sender line's `busy_ms` is their
+/// sum; in the seconds of run hidden (2026-12-04) whose texture refreshes read
+/// over 10 MB a frame it was 30.6 ms a frame against 19.8, and the lane's time
+/// was the frame's.
+static WORKED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 static STANDING: Mutex<Option<(Instant, usize, usize)>> = Mutex::new(None);
 static STOOD_AT: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
 
@@ -1155,6 +1173,8 @@ pub(super) fn line(frames: f64) {
     if crate::queuestats::level() != 0 {
         let [fence, value, lists, other]: [f64; 4] =
             std::array::from_fn(|i| STOOD[i].swap(0, Relaxed) as f64 / 1000.0 / frames);
+        let [sent, mapped, presented, rest]: [f64; 4] =
+            std::array::from_fn(|i| WORKED[i].swap(0, Relaxed) as f64 / 1000.0 / frames);
         let mut at = std::mem::take(&mut *STOOD_AT.lock().unwrap_or_else(|e| e.into_inner()));
         at.sort_unstable_by_key(|&(_, us)| std::cmp::Reverse(us));
         let top: Vec<String> = at
@@ -1178,6 +1198,10 @@ pub(super) fn line(frames: f64) {
             value_ms = crate::two(value),
             lists_ms = crate::two(lists),
             other_ms = crate::two(other),
+            worked_send_ms = crate::two(sent),
+            worked_map_ms = crate::two(mapped),
+            worked_present_ms = crate::two(presented),
+            worked_other_ms = crate::two(rest),
             top = %top.join("; "),
             "lane_stood"
         );
