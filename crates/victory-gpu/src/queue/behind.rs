@@ -121,6 +121,19 @@ pub(super) trait Work: Send {
     fn ask_kind(_: &Self::Ask) -> (usize, usize) {
         (3, 0)
     }
+    /// For the timeline: what it is (code) and a detail (an address).
+    #[cfg(feature = "diagnostics")]
+    fn traced(&self) -> (u64, u64) {
+        (0, 0)
+    }
+    /// For the timeline: the reference of a value wait.
+    #[cfg(feature = "diagnostics")]
+    fn ask_detail(_: &Self::Ask) -> u64 {
+        0
+    }
+    /// For the timeline, just before it goes as entry `number`.
+    #[cfg(feature = "diagnostics")]
+    fn going(&self, _number: u64, _forced: bool) {}
 }
 
 struct Entry<W> {
@@ -201,6 +214,11 @@ impl<W: Work> Lane<W> {
         state.runs += usize::from(what.runs());
         let number = state.next;
         state.next += 1;
+        #[cfg(feature = "diagnostics")]
+        {
+            let (code, detail) = what.traced();
+            crate::timeline::queued("queued", number, queue as u64, code, detail);
+        }
         state.items.push_back(Entry {
             number,
             queue,
@@ -342,6 +360,11 @@ impl<W: Work> Lane<W> {
         state.runs -= runs;
         state.runs += parts.iter().filter(|p| p.runs()).count();
         for (i, what) in parts.into_iter().enumerate() {
+            #[cfg(feature = "diagnostics")]
+            {
+                let (code, detail) = what.traced();
+                crate::timeline::queued("unfolded", number, queue as u64, code, detail);
+            }
             state.items.insert(
                 at + i,
                 Entry {
@@ -385,6 +408,28 @@ impl<W: Work> Lane<W> {
                 // oldest goes on regardless: a wait is not kept across
                 // frames (`super::present`). (Not while there is work whose
                 // parts are not known: it may be what is waited for.)
+                #[cfg(feature = "diagnostics")]
+                if crate::timeline::on() {
+                    let (kind, a) = heads[0].2.as_ref().map_or((3, 0), W::ask_kind);
+                    let b = heads[0].2.as_ref().map_or(0, W::ask_detail);
+                    let pending = heads
+                        .iter()
+                        .filter(|h| {
+                            h.2.as_ref().is_some_and(|k| W::ask_kind(k).0 == 2)
+                        })
+                        .count() as u64;
+                    STAND.with(|s| {
+                        if s.get().is_none() {
+                            s.set(Some((
+                                crate::timeline::ticks(),
+                                kind as u64,
+                                a as u64,
+                                b,
+                                pending,
+                            )));
+                        }
+                    });
+                }
                 standing(heads[0].2.as_ref().map_or((3, 0), W::ask_kind));
                 if folded {
                     return false;
@@ -400,6 +445,24 @@ impl<W: Work> Lane<W> {
                 (first, true)
             }
         };
+        #[cfg(feature = "diagnostics")]
+        if let Some((t0, kind, a, b, pending)) = STAND.with(|s| s.take()) {
+            let went = heads
+                .iter()
+                .find(|h| h.0 == number)
+                .map_or(3, |h| {
+                    h.2
+                        .as_ref()
+                        .map_or(if h.3 { 8 } else { 3 }, |k| W::ask_kind(k).0 as u64)
+                });
+            crate::timeline::stand(
+                t0,
+                (kind, a, b),
+                (number as u64, went),
+                pending,
+                forced,
+            );
+        }
         stood();
         let mut entry = {
             let mut state = self.lock();
@@ -413,6 +476,7 @@ impl<W: Work> Lane<W> {
             entry
         };
         let (shows, mut runs) = (entry.what.shows(), usize::from(entry.what.runs()));
+        let mut last = entry.number;
         let mut units = 0;
         // The highest mark of what it is made of (renderer port #7).
         let mut mark = entry.mark;
@@ -473,6 +537,7 @@ impl<W: Work> Lane<W> {
             match entry.what.take_along(what) {
                 Ok(run) => {
                     runs += usize::from(run);
+                    last = last.max(number);
                     mark = mark.max(theirs);
                     if waits {
                         let later = W::mark_later();
@@ -498,7 +563,16 @@ impl<W: Work> Lane<W> {
             entry.what.marked(mark.max(floor));
             units = entry.what.units();
         }
+        #[cfg(feature = "diagnostics")]
+        let (t_go, go_number) = {
+            entry.what.going(entry.number, forced);
+            (crate::timeline::ticks(), entry.number)
+        };
         entry.what.go(forced);
+        #[cfg(feature = "diagnostics")]
+        if runs > 0 {
+            crate::timeline::lane_go(t_go, go_number, last, runs as u64, units as u64);
+        }
         {
             let mut state = self.lock();
             state.running = None;
@@ -636,8 +710,51 @@ impl Work for Job {
     fn ask_kind(ask: &Ask) -> (usize, usize) {
         match ask {
             &Ask::Wait(fence, _) => (0, fence),
-            Ask::Value(_) => (1, 0),
+            Ask::Value(w) => (1, w.place().0),
             Ask::Lists(_) => (2, 0),
+        }
+    }
+
+    #[cfg(feature = "diagnostics")]
+    fn traced(&self) -> (u64, u64) {
+        match self {
+            Job::Lists(..) => (1, 0),
+            &Job::Wait(fence, _) => (2, fence as u64),
+            Job::Value(w) => (3, w.place().0 as u64),
+            Job::Run(..) => (4, 0),
+            Job::Joined(..) => (5, 0),
+            &Job::Signal(fence, _) => (6, fence as u64),
+            Job::Map(..) => (7, 0),
+            Job::Present(..) => (8, 0),
+        }
+    }
+
+    #[cfg(feature = "diagnostics")]
+    fn ask_detail(ask: &Ask) -> u64 {
+        match ask {
+            Ask::Value(w) => w.reference(),
+            &Ask::Wait(_, v) => v,
+            Ask::Lists(_) => 0,
+        }
+    }
+
+    #[cfg(feature = "diagnostics")]
+    fn going(&self, number: u64, forced: bool) {
+        if let Job::Value(w) = self {
+            let (how, fence) = if w.met() {
+                (0, 0)
+            } else if let Some(f) = crate::host::late_met_fence(w) {
+                (1, f)
+            } else {
+                (3, 0)
+            };
+            crate::timeline::value_went(
+                number,
+                w.place().0 as u64,
+                w.reference(),
+                if forced { 3 } else { how },
+                fence,
+            );
         }
     }
 
@@ -661,7 +778,7 @@ impl Work for Job {
     }
 
     fn take_along(&mut self, next: Job) -> Result<bool, Job> {
-        let (most, most_lists) = crate::host::JOINS;
+        let (most, most_lists) = crate::host::joins();
         if most < 2 {
             return Err(next);
         }
@@ -681,6 +798,19 @@ impl Work for Job {
                     || hosts().any(|list| crate::host::will_meet(list, wait));
                 if !met {
                     return Err(next);
+                }
+                #[cfg(feature = "diagnostics")]
+                {
+                    let memory = wait.met();
+                    let fence = crate::host::late_met_fence(wait)
+                        .unwrap_or(if memory { 0 } else { u64::MAX >> 8 });
+                    crate::timeline::value_went(
+                        0,
+                        wait.place().0 as u64,
+                        wait.reference(),
+                        2,
+                        fence,
+                    );
                 }
             }
             &Job::Wait(fence, value) => {
@@ -847,6 +977,13 @@ static STOOD: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 static WORKED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 static STANDING: Mutex<Option<(Instant, usize, usize)>> = Mutex::new(None);
 static STOOD_AT: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
+
+#[cfg(feature = "diagnostics")]
+thread_local! {
+    /// The lane's stand under way: when it began, the head's kind, address
+    /// and reference, and how many translations are pending.
+    static STAND: std::cell::Cell<Option<(u64, u64, u64, u64, u64)>> = const { std::cell::Cell::new(None) };
+}
 
 /// The lane stands at `kind` ([`STOOD`]); from now, unless it already did.
 fn standing(kind: (usize, usize)) {
@@ -1362,6 +1499,26 @@ mod tests {
                 "after 1"
             ]
         );
+    }
+
+    #[cfg(feature = "diagnostics")]
+    #[test]
+    fn a_stand_is_recorded_in_the_timeline_with_the_entry_that_went() {
+        crate::timeline::test_begin();
+        let lane = Lane::new();
+        let f = fence();
+        lane.push(1, [T::Wait(f, 1)]);
+        look(&lane);
+        crate::fence::set(f as This, 1);
+        look(&lane);
+        let events = crate::timeline::test_events();
+        let number = events
+            .iter()
+            .find(|e| e.0 == "Queued")
+            .map(|e| e.3)
+            .expect("a queued entry");
+        let stand = events.iter().find(|e| e.0 == "Stand").expect("a stand");
+        assert_eq!(stand.5, number, "the stand's c is the entry that went");
     }
 
     #[test]

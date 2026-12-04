@@ -34,6 +34,20 @@ pub(super) enum Kind {
     /// Where a thread of the title's was: `a` the instruction, the stack
     /// what on its stack may be return addresses.
     Sample,
+    /// The lane stood with nothing free to go, from t0 to t1: a = address (or fence) of
+    /// the oldest head, b = its reference, c = what went then (entry number),
+    /// d = (head kind) | (went kind) << 8 | (pending translations) << 16 | (forced) << 31.
+    Stand,
+    /// A memory-value wait went: a = address, b = reference, c = entry number,
+    /// d = how (0 memory, 1 a flight's known write, 2 taken along, 3 forced) | fence << 8.
+    Value,
+    /// An entry was put in the lane (name "queued") or a part of it unfolded
+    /// (name "unfolded"): a = number, b = queue, c = what (code), d = detail.
+    Queued,
+    /// The lane did entries a..=b (numbers) in one go: c = parts, d = lists.
+    Go,
+    /// A flight (fence c) writes b at a when it has run.
+    Writes,
 }
 
 /// The `b` of a wait for the card's copy queue.
@@ -45,6 +59,8 @@ pub(super) struct Event {
     pub(super) t1: u64,
     pub(super) a: u64,
     pub(super) b: u64,
+    pub(super) c: u64,
+    pub(super) d: u64,
     pub(super) name: &'static str,
     pub(super) thread: u32,
     /// Its place among the stacks, plus one (0: none).
@@ -112,7 +128,7 @@ pub(super) fn thread() -> u32 {
 
 /// Records an event of this thread.
 pub(super) fn put(kind: Kind, name: &'static str, t: (u64, u64), a: u64, b: u64, stack: u32) {
-    put_of(thread(), kind, name, t, a, b, stack);
+    put_of(thread(), kind, name, t, a, b, (0, 0), stack);
 }
 
 /// Records an event of `thread`.
@@ -123,6 +139,7 @@ fn put_of(
     (t0, t1): (u64, u64),
     a: u64,
     b: u64,
+    (c, d): (u64, u64),
     stack: u32,
 ) {
     let slots = SLOTS.load(Ordering::Acquire);
@@ -140,6 +157,8 @@ fn put_of(
         t1,
         a,
         b,
+        c,
+        d,
         name,
         thread,
         stack,
@@ -152,6 +171,56 @@ fn put_of(
         (*slot.event.get()).write(event);
         slot.written.store(true, Ordering::Release);
     }
+}
+
+pub(super) fn put4(kind: Kind, name: &'static str, t: (u64, u64), a: u64, b: u64, c: u64, d: u64) {
+    put_of(thread(), kind, name, t, a, b, (c, d), 0);
+}
+
+pub(crate) fn queued(name: &'static str, number: u64, queue: u64, code: u64, detail: u64) {
+    if !on() {
+        return;
+    }
+    let t = ticks();
+    put4(Kind::Queued, name, (t, t), number, queue, code, detail);
+}
+
+pub(crate) fn stand(t0: u64, head: (u64, u64, u64), went: (u64, u64), pending: u64, forced: bool) {
+    if !on() {
+        return;
+    }
+    put4(
+        Kind::Stand,
+        "the lane stood",
+        (t0, ticks()),
+        head.1,
+        head.2,
+        went.0,
+        head.0 | went.1 << 8 | pending.min(0x7fff) << 16 | u64::from(forced) << 31,
+    );
+}
+
+pub(crate) fn value_went(number: u64, address: u64, reference: u64, how: u64, fence: u64) {
+    if !on() {
+        return;
+    }
+    let t = ticks();
+    put4(Kind::Value, "a value wait went", (t, t), address, reference, number, how | fence << 8);
+}
+
+pub(crate) fn lane_go(t0: u64, first: u64, last: u64, parts: u64, lists: u64) {
+    if !on() {
+        return;
+    }
+    put4(Kind::Go, "the lane: one go", (t0, ticks()), first, last, parts, lists);
+}
+
+pub(crate) fn flight_writes(fence: u64, at: u64, value: u64) {
+    if !on() {
+        return;
+    }
+    let t = ticks();
+    put4(Kind::Writes, "a flight writes", (t, t), at, value, fence, 0);
 }
 
 /// The caller's stack: its place, plus one.
@@ -317,15 +386,16 @@ pub(super) fn kernel(name: &'static str, bytes: u64, t0: u64) {
 
 /// Lists went to the card between `t0` ([`ticks`]) and now, the value
 /// `fence` signalled behind them, with the timestamps at `stamp`.
-pub(crate) fn sent(t0: u64, fence: u64, stamp: Option<usize>) {
+pub(crate) fn sent(t0: u64, fence: u64, stamp: Option<usize>, lists: usize, calls: usize) {
     if on() {
-        put(
+        put4(
             Kind::Sent,
             "ExecuteCommandLists",
             (t0, ticks()),
             fence,
             stamp.map_or(0, |s| s as u64 + 1),
-            0,
+            lists as u64,
+            calls as u64,
         );
     }
 }
@@ -461,6 +531,7 @@ fn sample() {
                 (t, t),
                 at as u64,
                 0,
+                (0, 0),
                 keep(frames),
             );
         }

@@ -348,6 +348,7 @@ impl Trace {
                     trace.spans.entry(e.thread).or_default().push(i);
                 }
                 Kind::Frame => trace.frames.push((e.t1, e.thread)),
+                Kind::Stand | Kind::Value | Kind::Queued | Kind::Go | Kind::Writes => {}
                 Kind::Told | Kind::Poll | Kind::Sample => {}
             }
         }
@@ -922,11 +923,13 @@ pub(super) fn chrome(
             _ => write!(
                 out,
                 ",\n{{\"ph\":\"X\",\"pid\":{pid},\"tid\":{tid},\"ts\":{ts:.1},\"dur\":{dur:.1},\"cat\":\"{:?}\",\"name\":\"{}\",\
-                 \"args\":{{\"a\":{},\"b\":{},\"cpu\":{cpu}}}}}",
+                 \"args\":{{\"a\":{},\"b\":{},\"c\":{},\"d\":{},\"cpu\":{cpu}}}}}",
                 e.kind,
                 escaped(e.name),
                 e.a,
-                e.b
+                e.b,
+                e.c,
+                e.d
             )?,
         }
     }
@@ -959,6 +962,89 @@ pub(super) fn chrome(
     writeln!(out, "\n]}}")
 }
 
+/// The lane's events, one a row, in the order recorded.
+fn lane_tsv(trace: &Trace) -> String {
+    let start = trace.frames.first().map_or(0, |f| f.0);
+    let us = |t: u64| {
+        t.saturating_sub(start).saturating_mul(1_000_000) / frequency().max(1)
+    };
+    let mut lane: Vec<u32> = trace
+        .events
+        .iter()
+        .filter(|e| e.kind == Kind::Go)
+        .map(|e| e.thread)
+        .collect();
+    if lane.is_empty() {
+        lane = trace.runs.iter().map(|r| r.thread).collect();
+    }
+    lane.sort_unstable();
+    lane.dedup();
+    let mut text = String::new();
+    for (at, e) in trace.events.iter().enumerate() {
+        let keep = match e.kind {
+            Kind::Stand
+            | Kind::Value
+            | Kind::Queued
+            | Kind::Go
+            | Kind::Writes
+            | Kind::Sent
+            | Kind::Told
+            | Kind::Frame => true,
+            Kind::Span => {
+                e.name.starts_with("waiting for landings")
+                    || e.name.starts_with("submit: ")
+                    || e.name.starts_with("the line: ")
+            }
+            Kind::Wait => {
+                lane.contains(&e.thread)
+                    && e.t1.saturating_sub(e.t0) >= 50 * frequency() / 1_000_000
+            }
+            _ => false,
+        };
+        if !keep {
+            continue;
+        }
+        let (mut on0, mut on1, mut waker) = (String::new(), String::new(), String::new());
+        if e.kind == Kind::Sent {
+            if let Some(run) = trace.runs.iter().find(|r| r.fence == e.a) {
+                if run.on != (0, 0) {
+                    on0 = us(run.on.0).to_string();
+                    on1 = us(run.on.1).to_string();
+                }
+            }
+        }
+        if e.kind == Kind::Wait {
+            let wait = Wait {
+                t0: e.t0,
+                t1: e.t1,
+                object: e.a,
+                fence: e.b,
+                event: at,
+            };
+            if let Some((thread, _)) = trace.waker(e.thread, &wait) {
+                waker = thread.to_string();
+            }
+        }
+        let _ = writeln!(
+            text,
+            "{:?}\t{}\t{}\t{}\t{}\t{:#x}\t{:#x}\t{:#x}\t{:#x}\t{}\t{}\t{}",
+            e.kind,
+            e.name,
+            e.thread,
+            us(e.t0),
+            us(e.t1),
+            e.a,
+            e.b,
+            e.c,
+            e.d,
+            on0,
+            on1,
+            waker
+        );
+    }
+    text
+}
+
 /// Writes both files.
 pub(super) fn write(
     file: &std::path::Path,
@@ -975,10 +1061,12 @@ pub(super) fn write(
         let _ = writeln!(text, "\n{lost} events were lost: the buffer was full");
     }
     let beside = file.with_extension("txt");
+    let lane = lane_tsv(&trace);
     let written = std::fs::write(&beside, text).and_then(|()| {
         let mut out = std::io::BufWriter::new(std::fs::File::create(file)?);
         chrome(&trace, &mut names, &data.stacks, after, &mut out)?;
-        std::io::Write::flush(&mut out)
+        std::io::Write::flush(&mut out)?;
+        std::fs::write(file.with_extension("lane.tsv"), lane)
     });
     match written {
         Ok(()) => {
@@ -1000,6 +1088,8 @@ mod tests {
             t1: t.1,
             a,
             b,
+            c: 0,
+            d: 0,
             name,
             thread,
             stack: 0,

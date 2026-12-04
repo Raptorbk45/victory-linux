@@ -2309,6 +2309,17 @@ impl ValueWait {
         self.holds_for(u64::from_le_bytes(raw))
     }
 
+    #[cfg(feature = "diagnostics")]
+    pub(crate) fn reference(&self) -> u64 {
+        self.reference
+    }
+
+    #[cfg(feature = "diagnostics")]
+    #[allow(dead_code)]
+    pub(crate) fn comparison(&self) -> u32 {
+        self.comparison
+    }
+
     /// Where the value waited for is: address and bytes.
     #[cfg(windows)]
     pub(crate) fn place(&self) -> (usize, usize) {

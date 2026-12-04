@@ -3089,6 +3089,21 @@ fn blocked_by(written: &[(usize, usize)], runs: &[&HostList], count: bool) -> Op
 /// bytes under an earlier part's declared writes would go missing).
 pub(crate) const JOINS: (usize, usize) = (8, 48);
 
+/// [`JOINS`], or `VICTORY_JOINS` for how many entries one submission joins
+/// (1: none). Read once.
+pub(crate) fn joins() -> (usize, usize) {
+    static ON: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        match std::env::var("VICTORY_JOINS")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+        {
+            Some(most) if most >= 1 => (most, JOINS.1),
+            _ => JOINS,
+        }
+    })
+}
+
 /// Whether the parts of submissions joined in one ([`JOINS`]) go to the
 /// queue in one call, a list of ours that waits for everything before it
 /// and makes it seen standing between each two of them, instead of in calls
@@ -3385,6 +3400,26 @@ pub(crate) fn late_met_known(wait: &crate::list::ValueWait) -> Option<bool> {
         }
         if !unsure {
             return Some(false);
+        }
+    }
+    None
+}
+
+/// For the timeline: the fence of the flight in the air whose bottom-of-pipe
+/// write meets `wait` (0: one being landed now).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn late_met_fence(wait: &crate::list::ValueWait) -> Option<u64> {
+    let (address, bytes) = wait.place();
+    let meets = |at: usize, what: &crate::queue::Written, n: usize| matches!(what,
+        crate::queue::Written::Value(v) if at == address && n >= bytes && wait.holds_for(*v));
+    let line = line();
+    if line.in_hand.iter().any(|(at, what, n)| meets(*at, what, *n)) { return Some(0); }
+    let mut fence = 0;
+    for item in &line.line {
+        match item {
+            Late::Run(flight) => fence = flight.fence,
+            Late::Write(at, what, n) if meets(*at, what, *n) => return Some(fence),
+            _ => {}
         }
     }
     None
@@ -4382,6 +4417,12 @@ impl Host {
                 card: sent.card,
                 texture_back_ranges: sent.texture_back_ranges,
             }));
+            #[cfg(feature = "diagnostics")]
+            if crate::timeline::on() {
+                for (at, what, _) in &sent.writes {
+                    if let crate::queue::Written::Value(v) = what { crate::timeline::flight_writes(*submitted, *at as u64, *v); }
+                }
+            }
             items.extend(
                 sent.writes
                     .into_iter()
@@ -4432,6 +4473,12 @@ impl Host {
                 card: sent.card,
                 texture_back_ranges: sent.texture_back_ranges,
             }));
+            #[cfg(feature = "diagnostics")]
+            if crate::timeline::on() {
+                for (at, what, _) in &sent.writes {
+                    if let crate::queue::Written::Value(v) = what { crate::timeline::flight_writes(*submitted, *at as u64, *v); }
+                }
+            }
             items.extend(
                 sent.writes
                     .into_iter()
@@ -4749,6 +4796,11 @@ impl Host {
             } else {
                 Err(lists)
             };
+            #[cfg(feature = "diagnostics")]
+            let calls = match &lists {
+                Ok(_) => 1,
+                Err(_) => inside.len() + 1,
+            };
             // SAFETY: closed lists; the fence is ours.
             let signalled = unsafe {
                 image_fence::sending(*submitted);
@@ -4772,7 +4824,7 @@ impl Host {
             #[cfg(feature = "diagnostics")]
             spans::sent();
             #[cfg(feature = "diagnostics")]
-            crate::timeline::sent(sending, *submitted, stamp);
+            crate::timeline::sent(sending, *submitted, stamp, runs.len(), calls);
             self.card_sent();
             preludes_sent(pooled, *submitted, unsafe {
                 self.fence.GetCompletedValue()
@@ -4826,7 +4878,7 @@ impl Host {
                 .Signal(&self.fence, *submitted)
                 .and_then(|()| self.fence.SetEventOnCompletion(*submitted, self.event));
             #[cfg(feature = "diagnostics")]
-            crate::timeline::sent(sending, *submitted, stamp);
+            crate::timeline::sent(sending, *submitted, stamp, runs.len(), 1);
             match waited {
                 Ok(()) => {
                     working(false);

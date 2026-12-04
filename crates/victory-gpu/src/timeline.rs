@@ -33,7 +33,8 @@ pub use hooks::import;
 pub use record::{Span, span};
 #[cfg(all(windows, feature = "diagnostics"))]
 pub(crate) use record::{
-    called, card_wait, frequency, on, polled, presented, sent, ticks, title_thread, told,
+    called, card_wait, flight_writes, frequency, lane_go, on, polled, presented, queued, sent,
+    stand, ticks, title_thread, told, value_went,
 };
 
 /// A span of ours: from where it is made until it is dropped.
@@ -56,4 +57,21 @@ impl Span {
 #[inline(always)]
 pub fn span(_name: &'static str) -> Span {
     Span
+}
+
+/// Starts recording in a test: buffers made, the switch on.
+#[cfg(all(test, feature = "diagnostics"))]
+pub(crate) fn test_begin() {
+    record::make_room();
+    record::begin();
+}
+
+/// Stops recording in a test: the events as (kind, t0, t1, a, b, c).
+#[cfg(all(test, feature = "diagnostics"))]
+pub(crate) fn test_events() -> Vec<(String, u64, u64, u64, u64, u64)> {
+    record::end()
+        .events
+        .into_iter()
+        .map(|e| (format!("{:?}", e.kind), e.t0, e.t1, e.a, e.b, e.c))
+        .collect()
 }
