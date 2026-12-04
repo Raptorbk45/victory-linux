@@ -220,7 +220,7 @@ Off, or at the old value, unless said otherwise.
 | `VICTORY_SKIP_FAMILIES_FILE=<file>` | A measurement: beginnings of program names (`CS_RaytracingResolve`, `MS_VS_CascadeShadows`) between commas or lines; read again every second, the draws and dispatches of those pipelines are left out meanwhile |
 | `VICTORY_IN_PLACE_ALONE=wrote` | An indirect draw or dispatch with its arguments in place lets go of the open batch of clamped arguments when a shader that writes buffers was recorded after it (upstream pull request 121). `1`: no batch at all for them. It cost 3 to 6 ms a frame here |
 | `VICTORY_STRANDS_HEAT=1` | The two buffers the hair program (`CS_InterpolateStrands`) picks from the view heap are heated, so their pages go to the card |
-| `VICTORY_QUEUE_STATS=1` | Counters by queue kind in the log (with `VICTORY_PASS_SAMPLE=1`: the card's time by the title list's kind) |
+| `VICTORY_QUEUE_STATS=1` | Counters by queue kind in the log (with `VICTORY_PASS_SAMPLE=1`: the card's time by the title list's kind). It also prints `stats: lane_stood`: ms a frame the submitting thread stood at by fence of the title's, memory value, lists or other, and the top 3 fences |
 
 ## Presets
 

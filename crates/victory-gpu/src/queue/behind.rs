@@ -116,6 +116,11 @@ pub(super) trait Work: Send {
     fn idle() -> bool {
         false
     }
+    /// For `VICTORY_QUEUE_STATS`: what a wait is for, a slot of [`STOOD`],
+    /// and the fence (its address) when it is a fence's.
+    fn ask_kind(_: &Self::Ask) -> (usize, usize) {
+        (3, 0)
+    }
 }
 
 struct Entry<W> {
@@ -380,6 +385,7 @@ impl<W: Work> Lane<W> {
                 // oldest goes on regardless: a wait is not kept across
                 // frames (`super::present`). (Not while there is work whose
                 // parts are not known: it may be what is waited for.)
+                standing(heads[0].2.as_ref().map_or((3, 0), W::ask_kind));
                 if folded {
                     return false;
                 }
@@ -394,6 +400,7 @@ impl<W: Work> Lane<W> {
                 (first, true)
             }
         };
+        stood();
         let mut entry = {
             let mut state = self.lock();
             let Some(at) = state.items.iter().position(|e| e.number == number) else {
@@ -626,6 +633,14 @@ impl Work for Job {
         crate::framegen::direct() && crate::framegen::idle()
     }
 
+    fn ask_kind(ask: &Ask) -> (usize, usize) {
+        match ask {
+            &Ask::Wait(fence, _) => (0, fence),
+            Ask::Value(_) => (1, 0),
+            Ask::Lists(_) => (2, 0),
+        }
+    }
+
     fn met(ask: &Ask) -> bool {
         match ask {
             &Ask::Wait(fence, value) => {
@@ -805,6 +820,46 @@ impl Work for Job {
 }
 
 static LANE: Lane<Job> = Lane::new();
+
+/// `VICTORY_QUEUE_STATS`: since the last line, microseconds the lane stood
+/// with nothing free to run, by what the oldest queue's first entry waited
+/// for: a fence of the title's, a memory value, lists being translated,
+/// anything else ([`Work::ask_kind`]); when it began standing and at what;
+/// and the fences it stood at, with the microseconds at each.
+static STOOD: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static STANDING: Mutex<Option<(Instant, usize, usize)>> = Mutex::new(None);
+static STOOD_AT: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
+
+/// The lane stands at `kind` ([`STOOD`]); from now, unless it already did.
+fn standing(kind: (usize, usize)) {
+    if crate::queuestats::level() == 0 {
+        return;
+    }
+    let mut standing = STANDING.lock().unwrap_or_else(|e| e.into_inner());
+    if standing.is_none() {
+        *standing = Some((Instant::now(), kind.0, kind.1));
+    }
+}
+
+/// Something in the line goes: what the lane stood at is counted.
+fn stood() {
+    if crate::queuestats::level() == 0 {
+        return;
+    }
+    let Some((since, kind, fence)) = STANDING.lock().unwrap_or_else(|e| e.into_inner()).take()
+    else {
+        return;
+    };
+    let us = since.elapsed().as_micros() as u64;
+    STOOD[kind.min(3)].fetch_add(us, Relaxed);
+    if kind == 0 {
+        let mut at = STOOD_AT.lock().unwrap_or_else(|e| e.into_inner());
+        match at.iter_mut().find(|(f, _)| *f == fence) {
+            Some(entry) => entry.1 += us,
+            None => at.push((fence, us)),
+        }
+    }
+}
 
 /// Submissions and presents in the line that have not been given to the host
 /// yet.
@@ -1097,6 +1152,36 @@ pub(super) fn line(frames: f64) {
         joined = crate::two(s[JOINED] / frames),
         "sender"
     );
+    if crate::queuestats::level() != 0 {
+        let [fence, value, lists, other]: [f64; 4] =
+            std::array::from_fn(|i| STOOD[i].swap(0, Relaxed) as f64 / 1000.0 / frames);
+        let mut at = std::mem::take(&mut *STOOD_AT.lock().unwrap_or_else(|e| e.into_inner()));
+        at.sort_unstable_by_key(|&(_, us)| std::cmp::Reverse(us));
+        let top: Vec<String> = at
+            .iter()
+            .take(3)
+            .map(|&(f, us)| {
+                format!(
+                    "{f:#x} {:.2} ms ({})",
+                    us as f64 / 1000.0 / frames,
+                    if crate::fence::set_by_cpu(f) {
+                        "the title sets it from the CPU"
+                    } else {
+                        "set behind a queue's work"
+                    }
+                )
+            })
+            .collect();
+        tracing::info!(
+            target: "stats",
+            fence_ms = crate::two(fence),
+            value_ms = crate::two(value),
+            lists_ms = crate::two(lists),
+            other_ms = crate::two(other),
+            top = %top.join("; "),
+            "lane_stood"
+        );
+    }
 }
 
 #[cfg(test)]
