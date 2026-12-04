@@ -3970,9 +3970,12 @@ impl State {
         };
         static FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
         static SPENT: AtomicU64 = AtomicU64::new(0);
+        // Microseconds the passes of this frame took (`texture_pass_ms`).
+        static SPENT_US: AtomicU64 = AtomicU64::new(0);
         let frame = crate::frame::current();
         if FRAME.swap(frame, Ordering::Relaxed) != frame {
             SPENT.store(0, Ordering::Relaxed);
+            SPENT_US.store(0, Ordering::Relaxed);
         }
         // No more of them are made while the card has no room
         // (`resource::room`): by what is alive now, not by what was ever
@@ -4086,6 +4089,12 @@ impl State {
         } else {
             (per_frame, span)
         };
+        // `VICTORY_TEXTURE_PASS_MB`: the bytes a frame's passes stage at
+        // most, backlog or not, in place of the above (not for bakes).
+        let per_frame = match texture_pass_mb() {
+            Some(mb) if !baking => mb << 20,
+            _ => per_frame,
+        };
         // A run made early (`State::early_textures`) has a budget of its
         // own: its bytes on top of what the frame has spent so far.
         // (Not `most`: that is the longest wait between looks, used below.)
@@ -4106,11 +4115,32 @@ impl State {
                 crate::texture::live_staging_bytes(),
             )
         };
+        // `VICTORY_TEXTURE_PASS_MS`: the time all of a frame's passes take
+        // at most, backlog or not (not for bakes, whose sources must all
+        // be there); what is left waits for the next frames.
+        let frame_cap_us = if baking || required {
+            None
+        } else {
+            texture_pass_ms().map(|ms| ms * 1000)
+        };
         let began = crate::clock::Instant::now();
         BAKE_SERVED.store(0, Ordering::Relaxed);
+        // Every way out of the pass adds its time to the frame's.
+        struct PassTime(crate::clock::Instant);
+        impl Drop for PassTime {
+            fn drop(&mut self) {
+                SPENT_US.fetch_add(self.0.elapsed().as_micros() as u64, Ordering::Relaxed);
+            }
+        }
+        let _pass_time = PassTime(began);
         let mut served = true;
         for (index, write) in due {
-            if SPENT.load(Ordering::Relaxed) >= bytes_at_most || began.elapsed() > span {
+            if SPENT.load(Ordering::Relaxed) >= bytes_at_most
+                || began.elapsed() > span
+                || frame_cap_us.is_some_and(|cap| {
+                    SPENT_US.load(Ordering::Relaxed) + began.elapsed().as_micros() as u64 >= cap
+                })
+            {
                 served = false;
                 break;
             }
@@ -6905,6 +6935,43 @@ pub(crate) fn depth_bounds(list: &HostList, min: f32, max: f32) {
         // SAFETY: an open list on a device that supports depth bounds.
         unsafe { l1.OMSetDepthBounds(min, max) };
     }
+}
+
+/// `VICTORY_TEXTURE_PASS_MS=<ms>` (1 to 1000): the time all the passes over
+/// textures picked by index take at most in one frame, backlog or not; the
+/// rest is looked at in the next frames. Unset: 250 ms a pass (750 with a
+/// backlog of 1,024 slots), as before. The pass runs on a thread that records
+/// the frame: in play it took 100 to 230 ms in the frames of a scene's first
+/// seconds, and those were the long frames.
+fn texture_pass_ms() -> Option<u64> {
+    static ON: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let ms = std::env::var("VICTORY_TEXTURE_PASS_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|ms| (1..=1000).contains(ms));
+        if let Some(ms) = ms {
+            tracing::info!(ms, "textures picked by index: a frame's passes take at most this many ms (VICTORY_TEXTURE_PASS_MS)");
+        }
+        ms
+    })
+}
+
+/// `VICTORY_TEXTURE_PASS_MB=<MiB>` (1 to 1024): the bytes a frame's passes
+/// stage at most, backlog or not. Unset: [`staging_budget_per_frame`] (192
+/// MiB on a 12 GiB card, three times that with a backlog), as before.
+fn texture_pass_mb() -> Option<u64> {
+    static ON: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let mb = std::env::var("VICTORY_TEXTURE_PASS_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|mb| (1..=1024).contains(mb));
+        if let Some(mb) = mb {
+            tracing::info!(mb, "textures picked by index: a frame's passes stage at most this many MiB (VICTORY_TEXTURE_PASS_MB)");
+        }
+        mb
+    })
 }
 
 /// Per-frame texture staging byte budget scaled from the adapter's local VRAM
