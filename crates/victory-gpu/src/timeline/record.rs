@@ -629,6 +629,15 @@ struct Stage {
     before: Option<super::report::Threads>,
 }
 
+/// Whether the title's threads are sampled (`VICTORY_TIMELINE_SAMPLE=0`:
+/// not).
+fn sample_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var_os("VICTORY_TIMELINE_SAMPLE").is_none_or(|v| v != "0")
+    })
+}
+
 /// The title's present came back.
 pub(crate) fn presented() {
     let Some(asked) = asked() else {
@@ -662,12 +671,19 @@ pub(crate) fn presented() {
         stage.before = Some(super::report::Threads::now());
         tracing::info!(file = %asked.file.display(), frames = asked.frames, "the timeline begins (VICTORY_TIMELINE)");
         begin();
-        if std::thread::Builder::new()
-            .name("victory-sample".into())
-            .spawn(sample)
-            .is_err()
-        {
-            tracing::warn!("the timeline is without samples of the title's threads");
+        if sample_on() {
+            if std::thread::Builder::new()
+                .name("victory-sample".into())
+                .spawn(sample)
+                .is_err()
+            {
+                tracing::warn!("the timeline is without samples of the title's threads");
+            }
+        } else {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| {
+                tracing::info!("the timeline does not sample the title's threads (VICTORY_TIMELINE_SAMPLE=0)")
+            });
         }
         frame();
         return;
