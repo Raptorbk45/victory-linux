@@ -3810,6 +3810,27 @@ pub(crate) fn placed_bytes(desc: &[u32; 14]) -> Option<u64> {
 /// frame listing and the looks at uploaded textures, which must not count
 /// as a use).
 #[cfg(windows)]
+/// Whether the placed texture at `address` described by `desc` has had no
+/// upload yet: no host copy, or one no upload was recorded or sent ahead
+/// for (`crate::defer_views`). Makes nothing.
+pub(crate) fn never_filled(address: u64, desc: &[u32; 14]) -> bool {
+    let Some(placed) = texture_at_made(address, desc) else {
+        return true;
+    };
+    let made = resource(placed.this())
+        .host
+        .made
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    match &*made {
+        None => true,
+        Some((h, _)) => {
+            h.ahead.load(std::sync::atomic::Ordering::Relaxed) == crate::texture::ahead::NONE
+                && h.holds.lock().unwrap_or_else(|e| e.into_inner()).is_none()
+        }
+    }
+}
+
 pub(crate) fn texture_at_made(address: u64, desc: &[u32; 14]) -> Option<Placed> {
     let mut key = *desc;
     key[1] = 0;

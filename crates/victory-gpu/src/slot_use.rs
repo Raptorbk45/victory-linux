@@ -206,13 +206,17 @@ fn read_backs() {
                 FOUND.fetch_add(uses.len() as u64, Relaxed);
                 // Told by texture: the slot's view in the heap of views by
                 // record (which programs read), to what it shows.
-                if crate::ahead_work::on() && victory_shader::emit::records() != 0 {
+                let defer = crate::defer_views::any_waiting();
+                if (crate::ahead_work::on() || defer) && victory_shader::emit::records() != 0 {
                     let host = crate::records::canon().host;
                     keyed.clear();
                     keyed.extend(uses.iter().filter_map(|&(slot, f)| {
                         Some((host.texture_key_at(slot)?, widen(f, frame)))
                     }));
                     crate::ahead_work::used_many(&keyed);
+                    if defer {
+                        crate::defer_views::used_many(&keyed);
+                    }
                 }
             }
             BUSY[i].store(false, Relaxed);

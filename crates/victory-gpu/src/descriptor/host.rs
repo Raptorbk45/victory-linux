@@ -1265,6 +1265,12 @@ impl TextureQueue {
         });
     }
 
+    /// The first upload slot `index`'s new view asks for waits
+    /// (`crate::defer_views`): due again two frames on, still for its view.
+    fn defer(&mut self, index: u32, write: u64, frame: u64) {
+        self.edit_wait(index, write, |w| w.due = frame + 2);
+    }
+
     /// The card has no room for the host copy slot `index` needs: it is
     /// not handed out again before the card has room again
     /// ([`TextureQueue::room`]). Nothing else of it changes: it
@@ -2427,6 +2433,14 @@ impl HostHeap {
     /// Nothing to upload at title slot `index` now (its memory is not
     /// mapped, or no more of it than before): looked at again after 1, 2,
     /// 4, ... frames, at most `most`.
+    /// See [`TextureQueue::defer`].
+    pub(crate) fn texture_slot_defer(&self, index: u32, write: u64, frame: u64) {
+        self.textures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .defer(index, write, frame);
+    }
+
     pub(crate) fn texture_slot_later(&self, index: u32, write: u64, frame: u64, most: u64) {
         let mut textures = self.textures.lock().unwrap_or_else(|e| e.into_inner());
         textures.later(index, write, frame, most);

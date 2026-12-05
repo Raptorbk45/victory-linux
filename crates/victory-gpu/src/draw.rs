@@ -4206,6 +4206,30 @@ impl State {
                 served = false;
                 break;
             }
+            // `VICTORY_DEFER_NEW_VIEWS`: a new view's first upload past the
+            // frame's share waits (`crate::defer_views`); another reason to
+            // be due (remapped, written) takes it out of waiting.
+            crate::defer_views::set_going(false);
+            if !baking && crate::defer_views::on() {
+                match defer_new_view(heap, host, (index, write)) {
+                    Some((_, crate::defer_views::Decision::Wait)) => {
+                        host.texture_slot_defer(index, write, frame);
+                        continue;
+                    }
+                    Some(_) => crate::defer_views::set_going(true),
+                    None if crate::defer_views::any_waiting() => {
+                        if let Some(key) = heap
+                            .handle(index)
+                            .and_then(crate::descriptor::view)
+                            .as_ref()
+                            .and_then(crate::ahead_work::texture_key)
+                        {
+                            crate::defer_views::taken(key);
+                        }
+                    }
+                    None => {}
+                }
+            }
             // A placed texture whose memory is not mapped (not streamed in
             // yet, or streamed out again: the heap keeps tens of thousands
             // of such views) gets no host texture; looked at again soon (a
@@ -4626,7 +4650,8 @@ impl State {
             }
             // The first upload of a texture no list has used: on a queue of
             // its own, and the slot shows it as soon as that has run.
-            let ahead = if late && !tabled && texture.is_some_and(crate::pool::fresh) {
+            let new_view = crate::defer_views::going();
+            let ahead = if late && !tabled && (new_view || texture.is_some_and(crate::pool::fresh)) {
                 phase(&mut measure, 5, || {
                     crate::texture::ahead::take(
                         resource,
@@ -4796,6 +4821,7 @@ impl State {
                 None => host.texture_slot_done(index, write, again),
             }
         }
+        crate::defer_views::set_going(false);
         if baking && served {
             BAKE_SERVED.store(host.texture_news().0 + 1, Ordering::Relaxed);
         }
@@ -7056,6 +7082,36 @@ fn texture_pass_ms() -> Option<u64> {
 /// `VICTORY_TEXTURE_PASS_MB=<MiB>` (1 to 1024): the bytes a frame's passes
 /// stage at most, backlog or not. Unset: [`staging_budget_per_frame`] (192
 /// MiB on a 12 GiB card, three times that with a backlog), as before.
+/// A slot due for its view whose placed texture had no upload yet
+/// (`crate::defer_views`): the texture and what waits or goes. None for any
+/// other slot. Reads no title memory.
+fn defer_new_view(
+    heap: &crate::descriptor::Heap,
+    host: &crate::descriptor::host::HostHeap,
+    (index, write): (u32, u64),
+) -> Option<(u64, crate::defer_views::Decision)> {
+    let (why, _) = host.texture_slot_why(index)?;
+    if why != crate::texture::work::Why::View {
+        return None;
+    }
+    // Waiting already: its texture as found then.
+    if let Some((key, bytes)) = crate::defer_views::waiting_slot(index, write) {
+        return Some((key, crate::defer_views::decide((index, write), key, bytes)));
+    }
+    let view = heap.handle(index).and_then(crate::descriptor::view)?;
+    let View::Placed(false, resource, desc) = &view else {
+        return None;
+    };
+    let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
+    if resource[0] == 1 || address == 0 || !crate::resource::never_filled(address, resource) {
+        return None;
+    }
+    let key = crate::ahead_work::texture_key(&view)?;
+    let bytes =
+        crate::resource::placed_bytes_from(resource, crate::resource::first_mip(desc)).unwrap_or(0);
+    Some((key, crate::defer_views::decide((index, write), key, bytes)))
+}
+
 fn texture_pass_mb() -> Option<u64> {
     static ON: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
