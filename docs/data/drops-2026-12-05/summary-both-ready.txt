@@ -1,0 +1,30 @@
+
+== pesados tex>10 n=19 fps=5.6 draws=3079 texMB=28.9
+  texture_work (n=19): written_mb=4.84 span_mb=53.00 compare_mb=17.34 looks_mb=23.34 refresh_alone_mb=26.77 refresh_watched_mb=0.00 refresh_levels_mb=0.68 refresh_partial_mb=0.00 refresh_scattered_mb=0.00 refresh_whole_mb=0.27
+  index_pass (n=19): inline_ms=509.74 aside_ms=0.00 applied_ms=0.00 inline_passes=1.58 aside_passes=0.00 applied=0.00 lead_ms=0.74
+  lane_stood (n=19): fence_ms=0.00 value_ms=102.05 lists_ms=32.52 other_ms=0.00 pass_ms=134.26 worked_send_ms=86.55 worked_map_ms=21.51 worked_present_ms=9.46 worked_other_ms=0.00
+  RATIO procesado/escrito=14.1  span/escrito=11.0  (escrito 4.8, span 53.0, procesado 68.4 MB/frame)
+  room: 1.2 passes 78.15 ms (0.00 running), 617.6 due, 0.0 refused, 30.8 left as the host copy held them; queue 0.136 ms in 1.2, fingerprint 3.333 ms in 809.8, mapped 0.475 ms in 481.6, view 35.525 ms in 1144.0, compare 0.611 ms in 345.7, ahead 0.899 ms in 202.3, stage 12.498 ms in 121.7, flip 0.006 ms in 24.2, backing 0.026 ms in 315.1
+  room: 1.4 passes 182.31 ms (0.00 running), 563.6 due, 0.0 refused, 20.1 left as the host copy held them; queue 0.174 ms in 1.4, fingerprint 13.957 ms in 335.6, mapped 0.255 ms in 356.7, view 94.966 ms in 833.9, compare 1.081 ms in 231.9, ahead 0.469 ms in 127.9, stage 18.444 ms in 94.4, flip 0.003 ms in 17.4, backing 0.025 ms in 211.3
+  modes: 5/56410112B/bc/1/2d 5.98; 5/24764416B/bc/1/2d 2.62; 5/8552448B/raw/1/2d 0.91; 10/5767168B/raw/1/2d 0.61; 10/3538944B/bc/s/2d 0.38; 5/983040B/bc/s/2d 0.10; 0/935168B/raw/1/2d 0.10; 5/196608B/bc/s/2d 0.02
+  modes: 5/56942592B/bc/1/2d 6.03; 5/16076800B/bc/1/2d 1.70; 10/10944512B/raw/1/2d 1.16; 10/3538944B/bc/s/2d 0.38; 5/3145728B/raw/1/2d 0.33; 5/983040B/bc/s/2d 0.10; 5/909312B/bc/s/2d 0.10; 0/902400B/raw/1/2d 0.10
+
+== livianos tex<3 n=89 fps=33.0 draws=2813 texMB=0.9
+  texture_work (n=89): written_mb=0.28 span_mb=2.79 compare_mb=0.37 looks_mb=0.75 refresh_alone_mb=0.35 refresh_watched_mb=0.00 refresh_levels_mb=0.31 refresh_partial_mb=0.00 refresh_scattered_mb=0.00 refresh_whole_mb=0.22
+  index_pass (n=88): inline_ms=13.14 aside_ms=0.00 applied_ms=0.00 inline_passes=1.02 aside_passes=0.00 applied=0.00 lead_ms=0.70
+  lane_stood (n=88): fence_ms=0.00 value_ms=4.45 lists_ms=0.74 other_ms=0.00 pass_ms=3.65 worked_send_ms=20.45 worked_map_ms=4.63 worked_present_ms=3.68 worked_other_ms=0.00
+  RATIO procesado/escrito=7.1  span/escrito=9.9  (escrito 0.3, span 2.8, procesado 2.0 MB/frame)
+  room: 1.0 passes 59.58 ms (0.00 running), 790.3 due, 0.0 refused, 23.8 left as the host copy held them; queue 0.326 ms in 1.0, fingerprint 3.521 ms in 310.6, mapped 0.397 ms in 397.6, view 33.898 ms in 315.1, compare 0.969 ms in 74.1, ahead 0.086 ms in 26.1, stage 2.443 ms in 26.5, flip 0.001 ms in 2.5, backing 0.016 ms in 50.2
+  room: 1.1 passes 85.18 ms (0.00 running), 780.5 due, 0.0 refused, 14.0 left as the host copy held them; queue 0.241 ms in 1.1, fingerprint 3.174 ms in 312.9, mapped 0.196 ms in 295.4, view 37.096 ms in 397.6, compare 0.298 ms in 110.9, ahead 0.177 ms in 45.7, stage 5.241 ms in 55.1, flip 0.001 ms in 4.6, backing 0.041 ms in 96.8
+  modes: 5/9388032B/bc/1/2d 0.56; 5/5414912B/bc/1/2d 0.32; 5/3145728B/raw/1/2d 0.19; 5/1204224B/bc/s/2d 0.07; 0/1028608B/raw/1/2d 0.06; 5/32768B/raw/1/2d 0.00; 5/24576B/raw/s/2d 0.00; 5/8192B/raw/1/2d 0.00
+  modes: 5/17059840B/bc/1/2d 1.16; 5/9113600B/bc/1/2d 0.62; 5/2506752B/bc/s/2d 0.17; 5/1572864B/raw/1/2d 0.11; 5/1327104B/bc/s/2d 0.09; 0/1037824B/raw/1/2d 0.07; 5/65536B/raw/1/2d 0.00; 5/20480B/raw/1/2d 0.00
+
+== lentos fps<20 n=47 fps=9.1 draws=2983 texMB=14.5
+  texture_work (n=47): written_mb=3.16 span_mb=33.04 compare_mb=9.32 looks_mb=12.05 refresh_alone_mb=13.07 refresh_watched_mb=0.00 refresh_levels_mb=0.62 refresh_partial_mb=0.00 refresh_scattered_mb=0.00 refresh_whole_mb=0.19
+  index_pass (n=47): inline_ms=288.53 aside_ms=0.00 applied_ms=0.00 inline_passes=1.32 aside_passes=0.00 applied=0.00 lead_ms=0.70
+  lane_stood (n=47): fence_ms=0.00 value_ms=62.16 lists_ms=17.12 other_ms=0.00 pass_ms=78.87 worked_send_ms=67.03 worked_map_ms=13.97 worked_present_ms=10.79 worked_other_ms=0.00
+  RATIO procesado/escrito=11.2  span/escrito=10.5  (escrito 3.2, span 33.0, procesado 35.2 MB/frame)
+  room: 1.2 passes 78.15 ms (0.00 running), 617.6 due, 0.0 refused, 30.8 left as the host copy held them; queue 0.136 ms in 1.2, fingerprint 3.333 ms in 809.8, mapped 0.475 ms in 481.6, view 35.525 ms in 1144.0, compare 0.611 ms in 345.7, ahead 0.899 ms in 202.3, stage 12.498 ms in 121.7, flip 0.006 ms in 24.2, backing 0.026 ms in 315.1
+  room: 1.4 passes 182.31 ms (0.00 running), 563.6 due, 0.0 refused, 20.1 left as the host copy held them; queue 0.174 ms in 1.4, fingerprint 13.957 ms in 335.6, mapped 0.255 ms in 356.7, view 94.966 ms in 833.9, compare 1.081 ms in 231.9, ahead 0.469 ms in 127.9, stage 18.444 ms in 94.4, flip 0.003 ms in 17.4, backing 0.025 ms in 211.3
+  modes: 5/56410112B/bc/1/2d 5.98; 5/24764416B/bc/1/2d 2.62; 5/8552448B/raw/1/2d 0.91; 10/5767168B/raw/1/2d 0.61; 10/3538944B/bc/s/2d 0.38; 5/983040B/bc/s/2d 0.10; 0/935168B/raw/1/2d 0.10; 5/196608B/bc/s/2d 0.02
+  modes: 5/56942592B/bc/1/2d 6.03; 5/16076800B/bc/1/2d 1.70; 10/10944512B/raw/1/2d 1.16; 10/3538944B/bc/s/2d 0.38; 5/3145728B/raw/1/2d 0.33; 5/983040B/bc/s/2d 0.10; 5/909312B/bc/s/2d 0.10; 0/902400B/raw/1/2d 0.10

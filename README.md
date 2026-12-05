@@ -154,6 +154,10 @@ defaults (below). Tested on a Ryzen 5 5600X (6C/12T), 32 GB DDR4, Radeon RX
 
 What was measured and what is still open:
 
+- [docs/drops-2026-12-05.md](docs/drops-2026-12-05.md): second part: the
+  submitting thread's time in a slow frame to the millisecond, what was built
+  against it and did not move the frame, and the card reading the console's
+  textures without a copy.
 - [docs/drops-2026-12-04.md](docs/drops-2026-12-04.md): the drops in
   cinematics come with the title's streaming bursts; the submitting thread
   and the card take turns; the page mappings' share and the switches that
@@ -204,6 +208,12 @@ Off, or at the old value, unless said otherwise.
 | `VICTORY_SPLIT=1` | With page moving: no pool starts on the card whole, only pages the card reads go up |
 | `VICTORY_LAZY_HIDDEN=1` | With `VICTORY_BVH_HARDWARE=0`: pages the title maps that nothing has asked the card to read yet are mapped hidden from the card and shown when something asks, as before 8aec563; fewer address mappings in the submitting thread when the title streams (off by default) |
 | `VICTORY_MAP_DRAIN_CARD=1` | With `VICTORY_LAZY_HIDDEN=1`: a page-mapping copy of the title's (`CopyPageMappings`) waits for vkd3d to send what was given before it only if it shows the card something; one that binds pages hidden or unmaps waits for nothing (off by default) |
+| `VICTORY_ICD=<icd json>` | The Vulkan driver's ICD file in place of `deps/mesa-inst`'s (for a RADV built apart); `run.sh` prints which driver it starts with |
+| `VICTORY_TEX_IN_PLACE=1` | With a RADV built from `tools/probes/inplace/radv-inplace-force.diff`: BC textures in the console's `64KB_D` tiling are read by the card where the title has them, no host copy. `VICTORY_TEX_IN_PLACE_FORMATS` (`all`, `bc1`, …) and `VICTORY_TEX_IN_PLACE_MAX` (0: no cap) narrow it. Safe in the runs of `docs/drops-2026-12-05.md`, no gain in the frame (off by default) |
+| `VICTORY_TEX_PERMUTE=1` | The same for `4KB_S` textures, permuted on the card into an image of its own. Much worse frames as it stands (`docs/drops-2026-12-05.md`): do not use (off by default) |
+| `VICTORY_NO_RELOOK_WATCHED=verify` | Counts the changes of textures a sealed slot would miss without the looks after an upload; `1` skips those looks and is not safe (`docs/drops-2026-12-05.md`) (off by default) |
+| `VICTORY_NO_PREZERO=1` | Buffers a read of title memory fills are not zeroed first; no measurable change (off by default) |
+| `VICTORY_JOINS=<n>` | How many entries one submission joins at most (`1`: none) |
 | `VICTORY_ASYNC_MAP=1` | A page-mapping copy of the title's that maps to free addresses applies without waiting for vkd3d to send what was given before it; its unmaps are deferred behind the flights in the air on the relay thread, and only a replace (or a batch that overlaps itself) drains the queue. From DekompileDisDih/vice-xmem 535f672f. Off by default |
 | `VICTORY_WC_PARTS=1` | With page moving: pages the title has only in write-combined parts of its reservations (its constant ring) go to the card as the card reads them. The `page residency` line says how many MB they are and how many are on the card |
 | `VICTORY_UM_CENSUS=1` | A census line every 10 s: each pool's pages by who reaches them (card, title, us) |
