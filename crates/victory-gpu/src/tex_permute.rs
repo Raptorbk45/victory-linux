@@ -86,6 +86,7 @@ static RELEASED: AtomicU64 = AtomicU64::new(0);
 static REPERMUTED: AtomicU64 = AtomicU64::new(0);
 /// Card memory held by live images.
 static BYTES: AtomicU64 = AtomicU64::new(0);
+static FULL_BYTES: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -109,6 +110,17 @@ pub(crate) fn on() -> bool {
 fn families() -> u32 {
     static F: OnceLock<u32> = OnceLock::new();
     *F.get_or_init(|| in_place::families(std::env::var("VICTORY_TEX_PERMUTE_FORMATS").ok().as_deref()))
+}
+
+fn max_mb() -> u64 {
+    static M: OnceLock<u64> = OnceLock::new();
+    *M.get_or_init(|| {
+        std::env::var("VICTORY_TEX_PERMUTE_MAX_MB").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(512)
+    })
+}
+
+fn over_cap(bytes: u64, grave: u64, len: u64, cap_mb: u64) -> bool {
+    cap_mb != 0 && bytes.saturating_add(grave).saturating_add(len) > cap_mb.saturating_mul(1 << 20)
 }
 
 fn most() -> u64 {
@@ -398,6 +410,11 @@ pub(crate) fn resource(address: u64, desc: &[u32; 14]) -> Option<ID3D12Resource>
     if crate::texture::host_written_over(address, len) || crate::resource::target_over(address, len) {
         map.insert(k, Made::Refused);
         COUNTS[5].fetch_add(1, Relaxed);
+        return None;
+    }
+    if over_cap(BYTES.load(Relaxed), GRAVE_BYTES.load(Relaxed), len, max_mb()) {
+        map.insert(k, Made::Refused);
+        COUNTS[7].fetch_add(1, Relaxed);
         return None;
     }
     match make(address, &k.1) {
@@ -749,6 +766,7 @@ pub(crate) fn tick() {
         n += 1;
         *whole.lock().unwrap_or_else(|e| e.into_inner()) = now;
         DONE[2].fetch_add(1, Relaxed);
+        FULL_BYTES.fetch_add(image.len, Relaxed);
         enqueue(&image, 0, image.len);
     }
 }
@@ -772,6 +790,8 @@ pub(crate) fn line(frames: f64) {
         over_cap = c[7],
         live = COUNTS[8].load(Relaxed),
         card_mb = BYTES.load(Relaxed) >> 20,
+        grave = GRAVE.lock().unwrap_or_else(|e| e.into_inner()).len(),
+        grave_mb = GRAVE_BYTES.load(Relaxed) >> 20,
         gone_copy = g[0],
         gone_target = g[1],
         gone_uav = g[2],
@@ -780,6 +800,8 @@ pub(crate) fn line(frames: f64) {
         pages = crate::two(d[0] as f64 / frames),
         mb = crate::two(d[1] as f64 / 1e6 / frames),
         full = d[2],
+        full_mb = crate::two(FULL_BYTES.swap(0, Relaxed) as f64 / 1e6 / frames),
+        repermuted = REPERMUTED.swap(0, Relaxed),
         dropped_unmapped = d[3],
         host_copied = HOST_COPIED.load(Relaxed),
         skipped_slots = crate::two(SKIPPED.swap(0, Relaxed) as f64 / frames),
@@ -791,7 +813,7 @@ pub(crate) fn line(frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{full_due, grave_ready};
+    use super::{full_due, grave_ready, over_cap};
 
     #[test]
     fn grave_waits_for_external_image_references() {
@@ -803,6 +825,14 @@ mod tests {
     #[test]
     fn grave_releases_through_the_bury_queue() {
         assert!(crate::host::BURY_LAG > 0, "the release waits for submissions");
+    }
+
+    #[test]
+    fn permute_cap_counts_live_and_grave_bytes() {
+        assert!(!over_cap(0, 0, 1, 0), "0 is no cap");
+        assert!(!over_cap((512 << 20) - 1, 0, 1, 512));
+        assert!(over_cap(512 << 20, 0, 1, 512));
+        assert!(over_cap(0, 500 << 20, 13 << 20, 512));
     }
 
     #[test]
