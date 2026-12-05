@@ -40,7 +40,6 @@ struct Entry {
     shared: Arc<Image>,
     used: AtomicU64,
     /// Frame the last whole permutation was asked for.
-    #[allow(dead_code)]
     whole: AtomicU64,
 }
 
@@ -98,7 +97,6 @@ fn most() -> u64 {
 }
 
 /// Frames between whole permutations of a live texture (0: never).
-#[allow(dead_code)]
 pub(crate) fn full_every() -> u64 {
     static F: OnceLock<u64> = OnceLock::new();
     *F.get_or_init(|| {
@@ -636,5 +634,75 @@ pub(crate) fn any() -> bool {
 /// A slot was kept out of the texture queue because it shows one.
 pub(crate) fn skipped() {
     SKIPPED.fetch_add(1, Relaxed);
+}
+
+/// Asks whole permutations of live textures whose last one is
+/// `full_every()` frames old, at most `FULL_BYTES_A_CALL` a call
+/// (the call comes once per frame-rate line).
+const FULL_BYTES_A_CALL: u64 = 64 << 20;
+
+pub(crate) fn tick() {
+    let every = full_every();
+    if every == 0 || !any() {
+        return;
+    }
+    let now = crate::frame::current();
+    let mut budget = FULL_BYTES_A_CALL;
+    let due: Vec<Arc<Image>> = {
+        let made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(map) = made.as_ref() else { return };
+        map.values()
+            .filter_map(|m| match m {
+                Made::Texture(e) if now.saturating_sub(e.whole.load(Relaxed)) >= every => {
+                    if budget < e.shared.len {
+                        return None;
+                    }
+                    budget -= e.shared.len;
+                    e.whole.store(now, Relaxed);
+                    Some(e.shared.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    for image in due {
+        DONE[2].fetch_add(1, Relaxed);
+        enqueue(&image, 0, image.len);
+    }
+}
+
+pub(crate) fn line(frames: f64) {
+    if !on() || crate::queuestats::level() == 0 {
+        return;
+    }
+    let c: Vec<u64> = COUNTS[..8].iter().map(|a| a.swap(0, Relaxed)).collect();
+    let g: Vec<u64> = GONE.iter().map(|a| a.swap(0, Relaxed)).collect();
+    let d: Vec<u64> = DONE.iter().map(|a| a.swap(0, Relaxed)).collect();
+    tracing::info!(
+        target: "stats",
+        made = c[0],
+        later = c[1],
+        refused_size = c[2],
+        refused_type = c[3],
+        refused_view = c[4],
+        refused_writer = c[5],
+        refused_heap = c[6],
+        over_cap = c[7],
+        live = COUNTS[8].load(Relaxed),
+        card_mb = BYTES.load(Relaxed) >> 20,
+        gone_copy = g[0],
+        gone_target = g[1],
+        gone_uav = g[2],
+        gone_landed = g[3],
+        gone_freed = g[4],
+        pages = crate::two(d[0] as f64 / frames),
+        mb = crate::two(d[1] as f64 / 1e6 / frames),
+        full = d[2],
+        dropped_unmapped = d[3],
+        host_copied = HOST_COPIED.load(Relaxed),
+        skipped_slots = crate::two(SKIPPED.swap(0, Relaxed) as f64 / frames),
+        released = RELEASED.swap(0, Relaxed),
+        "tex_permute"
+    );
 }
 

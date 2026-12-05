@@ -8306,8 +8306,11 @@ impl Meter {
             crate::texture::ledger::line(frames);
             crate::texture::streamed::line(frames);
             crate::draw::index_pass_line(frames);
+            crate::tex_permute::tick();
             #[cfg(windows)]
             crate::tex_in_place::line(frames);
+            #[cfg(windows)]
+            crate::tex_permute::line(frames);
             crate::texture::work::line(frames);
             {
                 let [own, asking, all] = [0, 1, 2].map(|i| {
