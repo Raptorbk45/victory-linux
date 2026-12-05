@@ -1,0 +1,25 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+// Reads word 17 of each listed page of the sparse buffer. Only pages bound
+// (and waited for by semaphore) are listed.
+layout(local_size_x = 64) in;
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer U32s { uint v[]; };
+layout(push_constant) uniform P {
+    uint64_t sparse;
+    uint64_t idx;
+    uint64_t outp;
+    uint n;
+    uint page_words;
+} p;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= p.n) return;
+    U32s s = U32s(p.sparse);
+    U32s ix = U32s(p.idx);
+    U32s o = U32s(p.outp);
+    uint page = ix.v[i];
+    o.v[i] = s.v[page * p.page_words + 17u];
+}

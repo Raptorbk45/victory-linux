@@ -1,0 +1,20 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+// Busy ALU work writing only its own plain buffer (never the sparse one).
+layout(local_size_x = 64) in;
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer U32s { uint v[]; };
+layout(push_constant) uniform P {
+    uint64_t buf;
+    uint iters;
+} p;
+
+void main() {
+    uint x = gl_GlobalInvocationID.x;
+    for (uint k = 0u; k < p.iters; k++) {
+        x = x * 1664525u + 1013904223u;
+    }
+    U32s b = U32s(p.buf);
+    b.v[gl_GlobalInvocationID.x & 1023u] = x;
+}

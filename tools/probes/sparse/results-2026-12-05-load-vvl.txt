@@ -1,0 +1,22 @@
+# load, SPARSE_K=64, SPARSE_LOAD_MS=4, WITH the validation layer (bind costs inflated by the layer: ~111 us/range against 4.8 without it)
+# 2026-12-05 ~01:24:25-01:24:46. INCIDENT: two gfx ring timeouts of ANOTHER process (firefox:cs0) during/at the end of this run,
+# ring reset succeeded ("device wedged, but no recovery needed"). Most likely cause: this probe's busy load (dispatches of
+# 2048x64 threads, ~4 ms each, three in flight on the compute queue) starving other processes' graphics work.
+# The load mode now refuses to run without SPARSE_ALLOW_LOAD=1. Not repeated.
+SPARSE load: dispatch of 2048x64 threads, 31287 iterations ~ 4 ms
+SPARSE load phase idle (no binds): 433.0 dispatches/s, vkQueueSubmit mean 14 us max 86 us
+SPARSE sparse+load k=64 call: n=180 mean=6668us p50=6612 p95=7126 max=7654
+SPARSE sparse+load k=64 bind->signal: n=90 mean=7147us p50=7101 p95=7613 max=7894 (~111.7 us per range)
+SPARSE sparse+load k=64 bind->read done: n=90 mean=15049us p50=15051 p95=16723 max=18291
+SPARSE sparse+load k=64 reads: OK
+SPARSE load phase binds on the sparse queue: 367.8 dispatches/s, vkQueueSubmit mean 19 us max 206 us
+SPARSE general+load k=64 call: n=180 mean=6696us p50=6671 p95=7234 max=7780
+SPARSE general+load k=64 bind->signal: n=90 mean=7160us p50=7147 p95=7694 max=8243 (~111.9 us per range)
+SPARSE general+load k=64 bind->read done: n=90 mean=23388us p50=14270 p95=17360 max=466338
+SPARSE general+load k=64 reads: OK
+SPARSE load phase binds on the general queue: 380.8 dispatches/s, vkQueueSubmit mean 19 us max 294 us
+SPARSE load phase idle again: 445.3 dispatches/s, vkQueueSubmit mean 14 us max 65 us
+SUMMARY OK
+--- journal
+dic 05 01:24:36.999198 amdgpu: ring gfx_0.0.0 timeout ... Process firefox pid 1203306 thread firefox:cs0 -> ring reset succeeded
+dic 05 01:24:46.662585 amdgpu: ring gfx_0.0.0 timeout ... Process firefox pid 1203306 thread firefox:cs0 -> ring reset succeeded
