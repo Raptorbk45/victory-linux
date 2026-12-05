@@ -6014,11 +6014,13 @@ impl HostList {
         } else {
             Vec::new()
         };
+        let permute = crate::tex_permute::take();
         if barriers.is_empty()
             && syncs.is_empty()
             && uploads.is_empty()
             && arena.is_empty()
             && placed_views.is_empty()
+            && permute.is_empty()
         {
             return None;
         }
@@ -6042,6 +6044,7 @@ impl HostList {
                     record_twin_copy(list, &depth.texture, twin, *colour);
                 }
                 crate::memory::card::record(self, list, &arena);
+                crate::tex_permute::record(self, list, &permute);
                 {
                     #[cfg(feature = "diagnostics")]
                     let _port = (!uploads.is_empty())

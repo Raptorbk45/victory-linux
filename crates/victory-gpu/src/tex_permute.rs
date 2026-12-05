@@ -14,6 +14,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
+use std::mem::size_of;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -102,6 +103,201 @@ pub(crate) fn full_every() -> u64 {
     *F.get_or_init(|| {
         std::env::var("VICTORY_TEX_PERMUTE_FULL_EVERY").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(240)
     })
+}
+
+/// The pass's root constants, in the order the shader's `cbuffer Run` declares them.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Run {
+    /// Byte offset in the texture (a multiple of 4096).
+    from: u32,
+    /// Bytes to permute (a multiple of 256).
+    bytes: u32,
+    /// 3 or 4.
+    element_log2: u32,
+    /// The texture's bytes: nothing at or past it is read or written.
+    limit: u32,
+}
+
+const RUN_WORDS: u32 = (size_of::<Run>() / 4) as u32;
+const _: () = assert!(size_of::<Run>() == 16);
+
+const PERMUTE: &str = r#"
+#define RS "RootConstants(num32BitConstants=4, b0), SRV(t0), UAV(u0)"
+cbuffer Run : register(b0) { uint from; uint bytes; uint element_log2; uint limit; };
+ByteAddressBuffer title : register(t0);
+RWByteAddressBuffer card : register(u0);
+uint slot_to_d(uint s, uint l) {
+    if (l == 3u) return (s & 3u) | (((s >> 3) & 1u) << 2) | (((s >> 4) & 1u) << 3) | (((s >> 2) & 1u) << 4);
+    return ((s >> 2) & 1u) | ((s & 1u) << 1) | (((s >> 3) & 1u) << 2) | (((s >> 1) & 1u) << 3);
+}
+[RootSignature(RS)]
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    uint so = from + (id.x << element_log2);
+    if (so >= from + bytes || so >= limit) return;
+    uint d = (so & ~255u) | (slot_to_d((so & 255u) >> element_log2, element_log2) << element_log2);
+    if (d >= limit) return;
+    if (element_log2 == 3u) card.Store2(d, title.Load2(so));
+    else card.Store4(d, title.Load4(so));
+}
+"#;
+
+struct Pass {
+    root: ID3D12RootSignature,
+    pso: ID3D12PipelineState,
+}
+
+fn pass() -> Option<&'static Pass> {
+    static PASS: OnceLock<Option<Pass>> = OnceLock::new();
+    PASS.get_or_init(|| {
+        let host = crate::host::host()?;
+        let code = crate::host::compile(PERMUTE, windows::core::s!("main"), windows::core::s!("cs_5_1")).ok()?;
+        // SAFETY: the code lives through the calls; the root signature is inside it.
+        unsafe {
+            let root: ID3D12RootSignature = host.device.CreateRootSignature(0, &code).ok()?;
+            let pso: ID3D12PipelineState = host
+                .device
+                .CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                    pRootSignature: std::mem::transmute_copy(&root),
+                    CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+                    ..Default::default()
+                })
+                .ok()?;
+            crate::host::name(&pso, || "victory: mode-5 textures permuted into 4KB_D".into());
+            Some(Pass { root, pso })
+        }
+    })
+    .as_ref()
+}
+
+pub(crate) struct Job {
+    image: Arc<Image>,
+    run: Run,
+}
+
+static JOBS: Mutex<Vec<Job>> = Mutex::new(Vec::new());
+static PENDING: AtomicU64 = AtomicU64::new(0);
+/// Pages (4 KiB) and bytes permuted, whole permutations asked, jobs dropped
+/// for memory not shown to the card.
+static DONE: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// `[from, from + bytes)` of `image` (offsets in the texture) to be permuted
+/// on the next prelude: widened to whole 4 KiB blocks, clipped to the texture.
+fn enqueue(image: &Arc<Image>, from: u64, bytes: u64) {
+    let start = from & !4095;
+    let end = from.saturating_add(bytes).next_multiple_of(4096).min(image.len);
+    if start >= end {
+        return;
+    }
+    let run = Run {
+        from: start as u32,
+        bytes: (end - start) as u32,
+        element_log2: image.element_log2,
+        limit: image.len as u32,
+    };
+    assert!(u64::from(run.from) + u64::from(run.bytes) <= image.len && image.len <= u64::from(u32::MAX));
+    let mut jobs = JOBS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(last) = jobs.last_mut()
+        && Arc::ptr_eq(&last.image, image)
+        && last.run.from + last.run.bytes >= run.from
+        && run.from >= last.run.from
+    {
+        last.run.bytes = last.run.bytes.max(run.from + run.bytes - last.run.from);
+        return;
+    }
+    jobs.push(Job { image: image.clone(), run });
+    PENDING.store(jobs.len() as u64, Relaxed);
+}
+
+/// Told writes or remaps of `[start, end)`: their 4 KiB blocks in live images.
+pub(crate) fn dirty(start: u64, end: u64) {
+    if !any() {
+        return;
+    }
+    let hit: Vec<Arc<Image>> = {
+        let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+        live.range(..end).filter(|(_, i)| i.start + i.len > start).map(|(_, i)| i.clone()).collect()
+    };
+    for image in hit {
+        let from = start.max(image.start) - image.start;
+        let to = end.min(image.start + image.len) - image.start;
+        enqueue(&image, from, to - from);
+    }
+}
+
+pub(crate) fn take() -> Vec<Job> {
+    if PENDING.load(Relaxed) == 0 {
+        return Vec::new();
+    }
+    let mut jobs = JOBS.lock().unwrap_or_else(|e| e.into_inner());
+    PENDING.store(0, Relaxed);
+    std::mem::take(&mut *jobs)
+}
+
+/// Records `jobs` on a list's prelude: each image's bytes leave the image for
+/// the buffer (an aliasing barrier), the runs are permuted, and the bytes go
+/// back to the image. Title memory is read where the mirror shows it; a run
+/// whose memory is not shown is left out (never read unmapped).
+pub(crate) fn record(host: &crate::host::HostList, list: &ID3D12GraphicsCommandList, jobs: &[Job]) {
+    if jobs.is_empty() {
+        return;
+    }
+    let Some(p) = pass() else {
+        DONE[3].fetch_add(jobs.len() as u64, Relaxed);
+        return;
+    };
+    let ready: Vec<(&Job, u64)> = jobs
+        .iter()
+        .filter_map(|j| match crate::um::gpu_at(j.image.start, j.image.len) {
+            Some(va) => Some((j, va)),
+            None => {
+                DONE[3].fetch_add(1, Relaxed);
+                None
+            }
+        })
+        .collect();
+    if ready.is_empty() {
+        return;
+    }
+    let alias = |before: &ID3D12Resource, after: &ID3D12Resource| D3D12_RESOURCE_BARRIER {
+        Type: D3D12_RESOURCE_BARRIER_TYPE_ALIASING,
+        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+        Anonymous: D3D12_RESOURCE_BARRIER_0 {
+            Aliasing: std::mem::ManuallyDrop::new(D3D12_RESOURCE_ALIASING_BARRIER {
+                // SAFETY: borrowed pointers the barrier never releases.
+                pResourceBefore: unsafe { std::mem::transmute_copy(before) },
+                pResourceAfter: unsafe { std::mem::transmute_copy(after) },
+            }),
+        },
+    };
+    let mut seen = Vec::new();
+    for (j, _) in &ready {
+        if !seen.iter().any(|i: &&Arc<Image>| Arc::ptr_eq(i, &j.image)) {
+            seen.push(&j.image);
+        }
+    }
+    let to_buffer: Vec<_> = seen.iter().map(|i| alias(&i.image, &i.buffer)).collect();
+    let to_image: Vec<_> = seen.iter().map(|i| alias(&i.buffer, &i.image)).collect();
+    // SAFETY: an open list; the resources are kept by the list until it ran.
+    unsafe {
+        list.ResourceBarrier(&to_buffer);
+        list.SetComputeRootSignature(&p.root);
+        list.SetPipelineState(&p.pso);
+        for (j, va) in &ready {
+            list.SetComputeRootShaderResourceView(1, *va);
+            list.SetComputeRootUnorderedAccessView(2, j.image.buffer.GetGPUVirtualAddress());
+            list.SetComputeRoot32BitConstants(0, RUN_WORDS, std::ptr::from_ref(&j.run).cast(), 0);
+            let elements = j.run.bytes >> j.run.element_log2;
+            list.Dispatch(elements.div_ceil(64), 1, 1);
+            host.keep(&j.image.image);
+            host.keep(&j.image.buffer);
+            DONE[0].fetch_add(u64::from(j.run.bytes / 4096), Relaxed);
+            DONE[1].fetch_add(u64::from(j.run.bytes), Relaxed);
+        }
+        list.ResourceBarrier(&[crate::indirect::uav_barrier()]);
+        list.ResourceBarrier(&to_image);
+    }
 }
 
 fn key(address: u64, desc: &[u32; 14]) -> (u64, [u32; 14]) {
@@ -440,8 +636,3 @@ pub(crate) fn skipped() {
     SKIPPED.fetch_add(1, Relaxed);
 }
 
-/// Told writes or remaps of `[start, end)` (I-2.4).
-pub(crate) fn dirty(_start: u64, _end: u64) {}
-
-/// The first permutation of a newly made texture (I-2.4).
-fn enqueue(_image: &Arc<Image>, _from: u64, _bytes: u64) {}
