@@ -31,6 +31,8 @@ pub(crate) struct Image {
     pub(crate) buffer: ID3D12Resource,
     _heap: ID3D12Heap,
     vk_image: u64,
+    #[allow(dead_code)]
+    va: u64,
     pub(crate) start: u64,
     pub(crate) len: u64,
     pub(crate) element_log2: u32,
@@ -94,6 +96,12 @@ fn most() -> u64 {
             .filter(|&n| n != 0)
             .unwrap_or(u64::MAX)
     })
+}
+
+/// `VICTORY_TEX_PERMUTE_TRACE=1`: log each permuted heap's address range.
+fn trace() -> bool {
+    static T: OnceLock<bool> = OnceLock::new();
+    *T.get_or_init(|| std::env::var("VICTORY_TEX_PERMUTE_TRACE").is_ok_and(|v| v == "1"))
 }
 
 /// Frames between whole permutations of a live texture (0: never).
@@ -456,6 +464,10 @@ fn make(address: u64, desc: &[u32; 14]) -> Result<Arc<Image>, No> {
         return refuse(address, "no buffer over a permuted texture's heap", Why::Heap);
     }
     let buffer = buffer.ok_or(No::Never(Why::Heap))?;
+    let va = unsafe { buffer.GetGPUVirtualAddress() };
+    if trace() {
+        tracing::info!(target: "victory_gpu::tex_permute", address, va = format_args!("{va:#x}"), bytes, "permuted heap made");
+    }
     let (mut memory, mut heap_offset, mut memory_type) = (0u64, 0u64, 0u32);
     // SAFETY: slot 20 of ID3D12DXVKInteropDevice3 is GetVulkanHeapInfo; a live heap.
     let got = unsafe {
@@ -540,6 +552,7 @@ fn make(address: u64, desc: &[u32; 14]) -> Result<Arc<Image>, No> {
         buffer,
         _heap: heap,
         vk_image: image_vk,
+        va,
         start: address,
         len: size,
         element_log2,
