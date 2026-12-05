@@ -92,6 +92,10 @@ pub(crate) struct Staging {
     /// An upload of it was recorded for a draw of a decoration bake: never
     /// put off ([`streamed`]).
     bake_source: std::sync::atomic::AtomicBool,
+    /// When it was made, and whether its first refresh at a submission was
+    /// counted (`stats: send`).
+    made: crate::clock::Instant,
+    timed: std::sync::atomic::AtomicBool,
 }
 
 /// What a texture's staging buffer holds: the hash of the memory detiled
@@ -1835,7 +1839,9 @@ impl Staging {
     /// ([`unchanged`], [`held_print`]).
     fn note_held(&self) {
         let (hash, print) = {
-            let last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+            let last = crate::send_stats::lock_wait(|| {
+                self.last.lock().unwrap_or_else(|e| e.into_inner())
+            });
             (last.hash, last.print)
         };
         *self.holds.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -1894,6 +1900,17 @@ impl Staging {
         let read = self.refresh_read();
         if budget.is_some() {
             streamed::note_read(read, self.once.load(Relaxed));
+        }
+        if crate::send_stats::on() {
+            use crate::send_stats::{Count, add};
+            let once = self.once.load(Relaxed);
+            add(
+                if once { Count::TexStageBytes } else { Count::TexOtherBytes },
+                read as u64,
+            );
+            if once && !self.timed.swap(true, Relaxed) {
+                crate::send_stats::stage_to_send(self.made);
+            }
         }
     }
 
@@ -2656,6 +2673,8 @@ fn staging(
         expected: std::sync::atomic::AtomicU64::new(0),
         put_off: std::sync::atomic::AtomicU64::new(0),
         bake_source: std::sync::atomic::AtomicBool::new(false),
+        made: crate::clock::Instant::now(),
+        timed: std::sync::atomic::AtomicBool::new(false),
     });
     map.insert(resource as usize, s.clone());
     Some(s)

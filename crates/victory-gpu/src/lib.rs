@@ -19,6 +19,7 @@
 pub mod ahead_work;
 mod ambient;
 mod defer_views;
+mod send_stats;
 mod slot_use;
 #[cfg(windows)]
 mod bench;

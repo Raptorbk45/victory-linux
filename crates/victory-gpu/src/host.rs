@@ -3581,6 +3581,11 @@ fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
         return;
     }
     LATE_WAITS[0][why].fetch_add(1, Ordering::Relaxed);
+    let _counted = crate::send_stats::enter(if why == WHY_MOST {
+        crate::send_stats::Part::LandMost
+    } else {
+        crate::send_stats::Part::LandOther
+    });
     let was_working = working(false);
     let waiting = crate::clock::Instant::now();
     let _waiting = crate::timeline::span(match why {
@@ -4479,6 +4484,7 @@ impl Host {
         }
         late_threads();
         self.send_late(lists, order, parts);
+        crate::send_stats::switch(crate::send_stats::Part::Other);
     }
 
     fn send_late(&self, lists: Vec<crate::list::Detached>, order: Vec<usize>, parts: &[usize]) {
@@ -4535,6 +4541,7 @@ impl Host {
         }
         drop(submitted);
         let _landing = crate::timeline::span("landed lists reset and given back");
+        let _counted = crate::send_stats::enter(crate::send_stats::Part::Reset);
         land();
     }
 
@@ -4731,6 +4738,7 @@ impl Host {
         // One submission at a time from preparation to copy-back: snapshots
         // and the ranges shaders write are per host copy, not per submission.
         let mut stage = crate::timeline::span("submit: the submission lock");
+        crate::send_stats::switch(crate::send_stats::Part::Lock);
         let mut submitted = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
         let was_working = working(true);
         submitting(1, runs.len());
@@ -4744,6 +4752,7 @@ impl Host {
         // waits for them first, one sent ahead only if preparing it reads
         // what they write.
         stage.next("submit: waiting for flights it reads from");
+        crate::send_stats::switch(crate::send_stats::Part::Flights);
         if !late {
             self.settle(WHY_SYNC);
         } else if let Some(why) = late_blocked(runs) {
@@ -4769,6 +4778,7 @@ impl Host {
             mark => crate::descriptor::begin_sync_heaps_after(mark),
         };
         stage.next("submit: the sweep");
+        crate::send_stats::switch(crate::send_stats::Part::Sweep);
         let behind = late && flying();
         // Before this submission counts as started: what the sweep lets go
         // of is named by no list, and nothing runs now (behind flights the
@@ -4786,6 +4796,7 @@ impl Host {
             SWEPT.store(now_ms(), Ordering::Relaxed);
         }
         stage.next("submit: gathering what to ask about");
+        crate::send_stats::switch(crate::send_stats::Part::Ask);
         let this_submission = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
         let started = crate::clock::Instant::now();
         #[cfg(feature = "diagnostics")]
@@ -4833,13 +4844,19 @@ impl Host {
         #[cfg(feature = "diagnostics")]
         let feed_steps = spans::milestone();
         stage.next("submit: refreshes");
+        crate::send_stats::switch(crate::send_stats::Part::Front);
         batch.refresh_front(runs);
         stage.next("submit: the lists' steps");
+        crate::send_stats::switch(crate::send_stats::Part::Steps);
         let mut pooled = Vec::new();
         for list in runs {
             let uploads = list.run_deferred(&mut batch, &air);
             firsts.push(lists.len());
-            if let Some(prelude) = list.prelude(&uploads, &mut pooled) {
+            let prelude = {
+                let _counted = crate::send_stats::enter(crate::send_stats::Part::Prelude);
+                list.prelude(&uploads, &mut pooled)
+            };
+            if let Some(prelude) = prelude {
                 lists.push(Some(prelude));
             }
             // These writes run in the body, after this list's uploads and
@@ -4859,6 +4876,7 @@ impl Host {
         }
         batch.fill();
         stage.next("submit: the last refreshes");
+        crate::send_stats::switch(crate::send_stats::Part::Last);
         batch.flush();
         crate::watch::ask_once_end();
         #[cfg(feature = "diagnostics")]
@@ -4866,6 +4884,7 @@ impl Host {
         #[cfg(feature = "diagnostics")]
         let feed_finish = spans::milestone();
         stage.next("submit: copies in the card's memory");
+        crate::send_stats::switch(crate::send_stats::Part::Card);
         // Copies in the card's memory: what changed on their CPU side goes
         // up ahead of the lists.
         let card = self.card_before();
@@ -4877,17 +4896,20 @@ impl Host {
         #[cfg(feature = "diagnostics")]
         split.part(split::CARD);
         stage.next("submit: waiting for the heaps' records");
+        crate::send_stats::switch(crate::send_stats::Part::Heaps);
         let heaps_began = crate::clock::Instant::now();
         drop(heaps_synced);
         crate::port_journal::heaps_waited(heaps_began.elapsed().as_nanos() as u64);
         // The slots that waited for a texture's host copy, before the
         // lists that may read them run.
+        crate::send_stats::switch(crate::send_stats::Part::Waiting);
         crate::descriptor::make_waiting();
         crate::records::before_send();
         #[cfg(feature = "diagnostics")]
         split.part(split::HEAPS);
         let prepared = crate::clock::Instant::now();
         stage.next("submit: sending");
+        crate::send_stats::switch(crate::send_stats::Part::Execute);
         // When it runs on the card, for the timeline.
         #[cfg(feature = "diagnostics")]
         let stamp = stamps::take();
@@ -4953,6 +4975,7 @@ impl Host {
                 self.fence.GetCompletedValue()
             });
             stage.next("submit: noting what is in the air");
+            crate::send_stats::switch(crate::send_stats::Part::Noting);
             if let Err(e) = signalled {
                 fail(format_args!(
                     "a submission sent ahead could not be followed by a signal ({e})"
@@ -5900,11 +5923,13 @@ impl HostList {
             .iter()
             .filter_map(|(&key, view)| Some((key, view.submitted_copy()?)))
             .collect();
-        let states = self.states.lock().unwrap_or_else(|e| e.into_inner());
+        let states =
+            crate::send_stats::lock_wait(|| self.states.lock().unwrap_or_else(|e| e.into_inner()));
         // The copies (depth texture, twin, whether into the twin); the
         // sides are then as this list leaves them.
         let mut syncs = Vec::new();
-        let twins = self.twins.lock().unwrap_or_else(|e| e.into_inner());
+        let twins =
+            crate::send_stats::lock_wait(|| self.twins.lock().unwrap_or_else(|e| e.into_inner()));
         for u in twins.values() {
             let real = u.twin.behind.load(Ordering::Relaxed);
             let mut behind = [real & 1 != 0, real & 2 != 0];
@@ -6820,9 +6845,17 @@ impl HostList {
         let (mut copies, mut refreshes, mut refreshed) = (0u64, 0u64, 0u64);
         let mut textures: Vec<crate::texture::PreludeUpload> = Vec::new();
         let d = self.deferred();
+        let counted = crate::send_stats::counting();
+        if counted {
+            crate::send_stats::add(crate::send_stats::Count::Steps, d.copies.len() as u64);
+        }
         for step in d.copies.iter() {
             let (started, copied) = match step {
                 &Step::Copy(dst, src, len) => {
+                    let _counted = crate::send_stats::enter(crate::send_stats::Part::StepCopy);
+                    if counted {
+                        crate::send_stats::add(crate::send_stats::Count::Copies, 1);
+                    }
                     let started = crate::clock::Instant::now();
                     #[cfg(feature = "diagnostics")]
                     {
@@ -6856,6 +6889,7 @@ impl HostList {
                     continue;
                 }
                 Step::Placed(p) => {
+                    let _counted = crate::send_stats::enter(crate::send_stats::Part::StepPlaced);
                     let started = crate::clock::Instant::now();
                     if crate::descriptor::in_shader_heap(p.dst, p.len) {
                         crate::port_journal::prep_wrote();
@@ -6881,10 +6915,14 @@ impl HostList {
                         refreshes += 1;
                         refreshed += *len as u64;
                     }
+                    if counted {
+                        crate::send_stats::add(crate::send_stats::Count::Refreshes, 1);
+                    }
                     batch.add(shadow, *address, *len);
                     continue;
                 }
                 Step::Run(work) | Step::Host(work, _) => {
+                    let _counted = crate::send_stats::enter(crate::send_stats::Part::StepRun);
                     batch.fill();
                     #[cfg(feature = "diagnostics")]
                     let started = crate::clock::Instant::now();
@@ -6936,11 +6974,17 @@ impl HostList {
         // (or invalidated by a title write), then claim the ones whose staging
         // buffer changed so `self.prelude` uploads them on this exact submission.
         batch.refresh_textures();
+        let _counted = crate::send_stats::enter(crate::send_stats::Part::Finish);
         let mut uploads = Vec::new();
         for mut upload in textures {
             if let Some(first_upload) = upload.finish_refresh() {
                 uploads.push((upload, first_upload));
             }
+        }
+        if counted {
+            use crate::send_stats::{Count, add};
+            add(Count::Uploads, uploads.len() as u64);
+            add(Count::FirstUploads, uploads.iter().filter(|u| u.1.0).count() as u64);
         }
         uploads
     }
@@ -7438,7 +7482,9 @@ impl Batch {
         }
         #[cfg(feature = "diagnostics")]
         FLUSHES[3].fetch_add(spans.len() as u64, Ordering::Relaxed);
+        let timed = crate::send_stats::counting();
         crate::shadow::wide_each(spans.len() + due.len(), move |i| {
+            let _timed = crate::send_stats::front_item(timed, i < due.len());
             // The textures first: they are the longer pieces.
             let Some(i) = i.checked_sub(due.len()) else {
                 due[i].refresh_or_defer();
@@ -7478,6 +7524,7 @@ impl Batch {
         if self.fills.is_empty() {
             return;
         }
+        let _counted = crate::send_stats::enter(crate::send_stats::Part::Fill);
         let started = crate::clock::Instant::now();
         if self.fills.len() < FEW {
             for (dst, src, len) in self.fills.drain(..) {
@@ -7499,6 +7546,10 @@ impl Batch {
 
     /// The textures due are brought up to date.
     fn refresh_textures(&mut self) {
+        if self.due.is_empty() {
+            return;
+        }
+        let _counted = crate::send_stats::enter(crate::send_stats::Part::Tex);
         if self.due.len() < 2 {
             self.due
                 .drain(..)
@@ -7524,6 +7575,7 @@ impl Batch {
         if self.refreshes.is_empty() {
             return;
         }
+        let _counted = crate::send_stats::enter(crate::send_stats::Part::Flush);
         #[cfg(feature = "diagnostics")]
         let (began, all) = (crate::clock::Instant::now(), self.refreshes.len());
         let _flush = crate::timeline::span("refreshes of copies");
