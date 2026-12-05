@@ -4074,7 +4074,9 @@ impl State {
         };
         if crate::ahead_work::on() {
             for &(slot, _) in &wanted {
-                crate::ahead_work::used(slot);
+                if let Some(key) = host.texture_key_at(slot) {
+                    crate::ahead_work::used(key);
+                }
             }
         }
         if !baking {
@@ -4722,8 +4724,15 @@ impl State {
             if !tabled {
                 let up = if ahead.is_some() { there.unwrap_or(bytes) } else { bytes };
                 crate::texture::work::uploaded(up, made_now);
-                if why_stats {
-                    crate::ahead_work::uploaded(index, up, why == crate::texture::work::Why::Remapped);
+                if why_stats
+                    && let Some(key) = view.as_ref().and_then(crate::ahead_work::texture_key)
+                {
+                    crate::ahead_work::uploaded(
+                        key,
+                        up,
+                        crate::ahead_work::why_code(why),
+                        !heap.is_canon(),
+                    );
                 }
             }
             // Not all of it there: looked at again next frame, and from

@@ -178,6 +178,7 @@ fn read_backs() {
     let words = SLOT_USE_COUNT as usize;
     let mut before = vec![0u32; words];
     let mut uses = Vec::new();
+    let mut keyed = Vec::new();
     loop {
         std::thread::sleep(std::time::Duration::from_millis(3));
         let finished = crate::host::submissions().1;
@@ -201,12 +202,18 @@ fn read_backs() {
                 before.copy_from_slice(now);
                 // SAFETY: as mapped above; nothing written.
                 unsafe { u.backs[i].Unmap(0, Some(&D3D12_RANGE::default())) };
-                for u in uses.iter_mut() {
-                    u.1 = widen(u.1, frame);
-                }
                 READ.fetch_add(1, Relaxed);
                 FOUND.fetch_add(uses.len() as u64, Relaxed);
-                crate::ahead_work::used_many(&uses);
+                // Told by texture: the slot's view in the heap of views by
+                // record (which programs read), to what it shows.
+                if crate::ahead_work::on() && victory_shader::emit::records() != 0 {
+                    let host = crate::records::canon().host;
+                    keyed.clear();
+                    keyed.extend(uses.iter().filter_map(|&(slot, f)| {
+                        Some((host.texture_key_at(slot)?, widen(f, frame)))
+                    }));
+                    crate::ahead_work::used_many(&keyed);
+                }
             }
             BUSY[i].store(false, Relaxed);
         }

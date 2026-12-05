@@ -1178,6 +1178,11 @@ impl Heap {
     pub(crate) fn count(&self) -> u32 {
         self.desc.count
     }
+
+    /// The heap of views by record (`crate::records`), not a title's.
+    pub(crate) fn is_canon(&self) -> bool {
+        self.canon
+    }
 }
 
 #[cfg(windows)]

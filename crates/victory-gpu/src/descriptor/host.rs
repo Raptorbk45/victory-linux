@@ -2515,7 +2515,11 @@ impl HostHeap {
         slots.sort_unstable();
         slots.dedup();
         if stats {
-            crate::ahead_work::remapped(&slots, |slot| self.tabled_lately(slot, frame));
+            let told: Vec<(Option<u64>, bool)> = slots
+                .iter()
+                .map(|&slot| (self.texture_key_at(slot), self.tabled_lately(slot, frame)))
+                .collect();
+            crate::ahead_work::remapped(&told);
         }
         slots.retain(|&slot| !self.tabled_lately(slot, frame));
         let mut textures = self.textures.lock().unwrap_or_else(|e| e.into_inner());
@@ -3075,7 +3079,11 @@ impl HostHeap {
         // Once per slot and frame: tables are read by every draw.
         if old != now | TABLED_READ {
             stamp.store(now | TABLED_READ, Relaxed);
-            crate::ahead_work::used(index);
+            if crate::ahead_work::on()
+                && let Some(key) = self.texture_key_at(index)
+            {
+                crate::ahead_work::used(key);
+            }
             if self.queued.may(index) {
                 let mut textures = self.textures.lock().unwrap_or_else(|e| e.into_inner());
                 if textures.take_out(index) {
@@ -3851,6 +3859,13 @@ impl HostHeap {
             self.quick_is(index, key);
         }
         Some(view)
+    }
+
+    /// The texture slot `index` is made from, as `stats: ahead_work` tells
+    /// textures ([`crate::ahead_work::texture_key`]); None for none.
+    pub(crate) fn texture_key_at(&self, index: u32) -> Option<u64> {
+        let key = self.made.get(index).filter(|&key| key != 0)?;
+        crate::ahead_work::texture_key(&view_at(key as u32, (key >> 32) as u32)?)
     }
 
     /// Slot `index` is made from record `key` and stays so (0: not). Under
