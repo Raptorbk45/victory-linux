@@ -9,7 +9,7 @@
 //! and `VICTORY_LAZY_HIDDEN` (which leaves texture pages as zeros) turn this
 //! off. After LloydNicholson/VIctory-xmem `f0ed7233`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
@@ -76,6 +76,8 @@ pub(crate) static IN_PLACE_COPIED: AtomicU64 = AtomicU64::new(0);
 static SKIPPED: AtomicU64 = AtomicU64::new(0);
 static COVERED: AtomicU64 = AtomicU64::new(0);
 static KEPT: AtomicU64 = AtomicU64::new(0);
+static MISSED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+static REFUSED_AT: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
 static RELEASED: AtomicU64 = AtomicU64::new(0);
 
 /// Whether `VICTORY_TEX_IN_PLACE=1` and nothing forbids it.
@@ -133,12 +135,13 @@ pub(crate) fn known(address: u64, desc: &[u32; 14]) -> bool {
 /// typeless format): from now on its host copy does.
 pub(crate) fn give_up(address: u64, desc: &[u32; 14]) {
     let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(map) = made.as_mut()
-        && let Some(Made::Texture(e)) = map.insert(key(address, desc), Made::Refused)
-    {
-        unlive(&e);
-        retire(*e);
-        COUNTS[6].fetch_add(1, Relaxed);
+    if let Some(map) = made.as_mut() {
+        REFUSED_AT.lock().unwrap_or_else(|e| e.into_inner()).insert(address);
+        if let Some(Made::Texture(e)) = map.insert(key(address, desc), Made::Refused) {
+            unlive(&e);
+            retire(*e);
+            COUNTS[6].fetch_add(1, Relaxed);
+        }
     }
 }
 
@@ -390,6 +393,7 @@ pub(crate) fn let_go(start: u64, len: u64, why: Gone) {
         }
     }
     for e in gone {
+        REFUSED_AT.lock().unwrap_or_else(|e| e.into_inner()).insert(e.start);
         unlive(&e);
         GONE[why as usize].fetch_add(1, Relaxed);
         let (s, l) = (e.start, e.len);
@@ -435,6 +439,25 @@ pub(crate) fn kept(start: u64, len: u64) {
     KEPT.fetch_add(n as u64, Relaxed);
 }
 
+fn missed_kind(live: bool, refused: bool) -> usize {
+    if live { 1 } else if refused { 0 } else { 2 }
+}
+
+/// A mode-10 BC texture still detiled: was it refused, live or never asked?
+pub(crate) fn missed(at: u64, len: u64) {
+    if !on() || len == 0 {
+        return;
+    }
+    let end = at.saturating_add(len);
+    let live = LIVE.lock().unwrap_or_else(|e| e.into_inner()).range(..end).any(|(_, &e)| e > at);
+    if live {
+        MISSED[missed_kind(true, false)].fetch_add(len, Relaxed);
+        return;
+    }
+    let refused = REFUSED_AT.lock().unwrap_or_else(|e| e.into_inner()).range(at..end).next().is_some();
+    MISSED[missed_kind(false, refused)].fetch_add(len, Relaxed);
+}
+
 /// A slot was kept out of the texture queue because it shows one.
 pub(crate) fn skipped() {
     SKIPPED.fetch_add(1, Relaxed);
@@ -467,6 +490,9 @@ pub(crate) fn line(frames: f64) {
         in_place_copied = IN_PLACE_COPIED.load(Relaxed),
         covered_mb = crate::two(COVERED.swap(0, Relaxed) as f64 / 1e6 / frames),
         kept_remapped = KEPT.swap(0, Relaxed),
+        missed_refused_mb = crate::two(MISSED[0].swap(0, Relaxed) as f64 / 1e6 / frames),
+        missed_live_mb = crate::two(MISSED[1].swap(0, Relaxed) as f64 / 1e6 / frames),
+        missed_unseen_mb = crate::two(MISSED[2].swap(0, Relaxed) as f64 / 1e6 / frames),
         skipped_slots = crate::two(SKIPPED.swap(0, Relaxed) as f64 / frames),
         released = RELEASED.swap(0, Relaxed),
         "tex_in_place"
@@ -475,7 +501,7 @@ pub(crate) fn line(frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::changed_overlap;
+    use super::{changed_overlap, missed_kind};
 
     #[test]
     fn let_go_expires_only_the_changed_range() {
@@ -485,5 +511,13 @@ mod tests {
         assert_eq!(changed_overlap(100, 200, 100, 100), Some((100, 200)));
         assert_eq!(changed_overlap(100, 200, 180, 100), Some((180, 200)));
         assert_eq!(changed_overlap(100, 200, 120, 10), Some((120, 130)));
+    }
+
+    #[test]
+    fn missed_counts_are_classified() {
+        assert_eq!(missed_kind(true, false), 1);
+        assert_eq!(missed_kind(true, true), 1);
+        assert_eq!(missed_kind(false, true), 0);
+        assert_eq!(missed_kind(false, false), 2);
     }
 }
