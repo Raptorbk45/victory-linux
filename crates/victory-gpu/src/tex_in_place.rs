@@ -476,6 +476,46 @@ fn retire(e: Entry) {
     RELEASED.fetch_add(1, Relaxed);
 }
 
+/// References held on a live COM object (an AddRef/Release pair).
+fn refs(r: &ID3D12Resource) -> u32 {
+    let raw = r.as_raw();
+    // SAFETY: a live object we hold a reference to; the pair leaves it as it was.
+    unsafe {
+        let vt = windows::core::Interface::vtable(r);
+        (vt.base__.base__.base__.base__.AddRef)(raw);
+        (vt.base__.base__.base__.base__.Release)(raw)
+    }
+}
+
+const IDLE_FRAMES: u64 = 600;
+
+/// Lets go of in-place textures no slot shows and none used lately
+/// (called with the idle sweep, `resource::let_go_idle`).
+pub(crate) fn let_go_idle() {
+    if !on() || !any() {
+        return;
+    }
+    let now = crate::frame::current();
+    let mut gone = Vec::new();
+    {
+        let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(map) = made.as_mut() else { return };
+        map.retain(|_, v| match v {
+            Made::Texture(e) if now.saturating_sub(e.used.load(Relaxed)) > IDLE_FRAMES && refs(&e.resource) == 1 => {
+                if let Made::Texture(e) = std::mem::replace(v, Made::Refused) {
+                    gone.push(*e);
+                }
+                false
+            }
+            _ => true,
+        });
+    }
+    for e in gone {
+        unlive(&e);
+        retire(e);
+    }
+}
+
 /// Memory `[start, start + len)` is (or will be) written by the card or
 /// freed by the title: in-place textures over it are let go of (the host
 /// copy serves them from their next view), and its slots are made due.

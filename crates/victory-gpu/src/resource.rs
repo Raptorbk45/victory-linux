@@ -2594,6 +2594,8 @@ fn take_idle(
 /// Called before a submission starts, by the thread that submits.
 #[cfg(windows)]
 pub(crate) fn let_go_idle() {
+    #[cfg(windows)]
+    crate::tex_in_place::let_go_idle();
     use std::sync::atomic::Ordering::Relaxed;
     let measured = crate::texture::action_memory::room_on().then(crate::clock::Instant::now);
     // Copies replaced by ones with more levels, as any let go.
