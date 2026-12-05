@@ -2657,6 +2657,22 @@ impl State {
                 if Some(param) == stage.page_param {
                     continue;
                 }
+                if slot == victory_shader::emit::SLOT_USE {
+                    // Ours: where programs note the slots they pick
+                    // textures from (`VICTORY_SLOT_USE`). Not drawn without it.
+                    let Some(at) = crate::slot_use::gpu() else {
+                        return false;
+                    };
+                    // SAFETY: an open list; the buffer lives as long as the process.
+                    unsafe {
+                        if compute {
+                            l.SetComputeRootUnorderedAccessView(param, at);
+                        } else {
+                            l.SetGraphicsRootUnorderedAccessView(param, at);
+                        }
+                    }
+                    continue;
+                }
                 if slot == victory_shader::emit::SLOT_FAULTS {
                     // Ours: where shaders note the pages they found empty.
                     if let Some(m) = &memory {

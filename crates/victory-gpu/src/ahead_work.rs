@@ -123,6 +123,10 @@ impl State {
 
     fn used(&mut self, slot: u32, frame: u64) {
         self.second.uses += 1;
+        if self.last_use.get(&slot).is_some_and(|&f| f > frame) {
+            // A later use is known already (the card's notes come late).
+            return;
+        }
         if self.last_use.len() >= MOST_USES && !self.last_use.contains_key(&slot) {
             self.last_use.retain(|_, &mut f| f + WINDOW >= frame);
             if self.last_use.len() >= MOST_USES {
@@ -242,6 +246,19 @@ pub(crate) fn used(slot: u32) {
     with(|s| s.used(slot, crate::frame::current()));
 }
 
+/// Slots the card's programs picked, each with its frame
+/// (`crate::slot_use`).
+pub(crate) fn used_many(uses: &[(u32, u64)]) {
+    if uses.is_empty() {
+        return;
+    }
+    with(|s| {
+        for &(slot, frame) in uses {
+            s.used(slot, frame);
+        }
+    });
+}
+
 /// The pass uploaded `bytes` for slot `slot` (`remap`: due because its
 /// memory was remapped).
 pub(crate) fn uploaded(slot: u32, bytes: u64, remap: bool) {
@@ -334,6 +351,9 @@ pub(crate) fn line() {
         ds_reqs = sec.streamed,
         ds_mb = mb(sec.streamed_bytes),
         ds_top = top.join("|"),
+        slot_use = u8::from(crate::slot_use::on()),
+        card_reads = crate::slot_use::READ.swap(0, std::sync::atomic::Ordering::Relaxed),
+        card_uses = crate::slot_use::FOUND.swap(0, std::sync::atomic::Ordering::Relaxed),
         "ahead_work"
     );
     for o in told {

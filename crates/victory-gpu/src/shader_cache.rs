@@ -130,6 +130,11 @@ fn build() -> [u8; 32] {
         }
         // And which clean-up passes ran over the translated code.
         bytes.extend_from_slice(&victory_shader::emit::shader_opt().to_le_bytes());
+        // Programs that note the slots they pick textures from
+        // (`VICTORY_SLOT_USE`, a diagnostic): only when on.
+        if victory_shader::emit::slot_use() {
+            bytes.extend_from_slice(b"slot use notes 1\0");
+        }
         if victory_shader::emit::uniform_guest_loads() {
             bytes.extend_from_slice(b"uniform guest scalar load handles");
         }

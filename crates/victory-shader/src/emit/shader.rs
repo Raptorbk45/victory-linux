@@ -68,6 +68,30 @@ pub const SLOT_STRIDES_BYTES: u32 = VIEW_ADDRESSES + SLOT_STRIDES_COUNT * 8;
 pub const SLOT_MEMORY: u8 = 254;
 /// See [`SLOT_MEMORY`].
 pub const SLOT_FAULTS: u8 = 253;
+/// `VICTORY_SLOT_USE=1` (a diagnostic, off by default): the root UAV
+/// `u<SLOT_USE>` in [`ROOT_CBV_SPACE`] of every program that picks a texture
+/// from the view heap, a raw buffer of [`SLOT_USE_BYTES`] the host keeps:
+/// dword 0 the host's frame number (it writes it), dword `1 + slot` the
+/// frame number a program last picked the texture at view heap slot `slot`
+/// (slots past [`SLOT_USE_COUNT`] - 1 share the last dword). One plain
+/// store per pick, the same value from every lane: no atomics, no branch.
+pub const SLOT_USE: u8 = 251;
+/// Slots of the [`SLOT_USE`] buffer (the title's view records' slots:
+/// [`RECORD_SLOTS`] + 1).
+pub const SLOT_USE_COUNT: u32 = 1 << 20;
+/// Bytes of the [`SLOT_USE`] buffer.
+pub const SLOT_USE_BYTES: u32 = (SLOT_USE_COUNT + 1) * 4;
+
+/// Whether programs note the view heap slots of the textures they pick
+/// ([`SLOT_USE`], `VICTORY_SLOT_USE=1`). Part of the translation's key when on.
+pub fn slot_use() -> bool {
+    #[cfg(test)]
+    if let Some(on) = SLOT_USE_HERE.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SLOT_USE").is_some_and(|v| v == "1"))
+}
 /// Entries of the [`SLOT_MEMORY`] directory: title addresses below 128 GiB.
 pub const MEMORY_PAGES: u32 = 1 << 21;
 /// In a directory entry's first dword: shaders do not store there by address
@@ -258,6 +282,8 @@ thread_local! {
     pub(crate) static RECORDS_HERE: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     pub(crate) static CARRY_PLACES_HERE: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     pub(crate) static CARRY_RANGES_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// For a test's thread alone: [`slot_use`].
+    pub(crate) static SLOT_USE_HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 static RECORDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);

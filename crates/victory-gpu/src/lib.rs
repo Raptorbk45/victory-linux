@@ -18,6 +18,7 @@
 #[cfg(windows)]
 pub mod ahead_work;
 mod ambient;
+mod slot_use;
 #[cfg(windows)]
 mod bench;
 #[cfg(all(windows, feature = "diagnostics"))]

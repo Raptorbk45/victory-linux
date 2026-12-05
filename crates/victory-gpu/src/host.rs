@@ -6015,12 +6015,14 @@ impl HostList {
             Vec::new()
         };
         let permute = crate::tex_permute::take();
+        let slot_use = crate::slot_use::due();
         if barriers.is_empty()
             && syncs.is_empty()
             && uploads.is_empty()
             && arena.is_empty()
             && placed_views.is_empty()
             && permute.is_empty()
+            && !slot_use
         {
             return None;
         }
@@ -6045,6 +6047,9 @@ impl HostList {
                 }
                 crate::memory::card::record(self, list, &arena);
                 crate::tex_permute::record(self, list, &permute);
+                if slot_use {
+                    crate::slot_use::record(self, list);
+                }
                 {
                     #[cfg(feature = "diagnostics")]
                     let _port = (!uploads.is_empty())

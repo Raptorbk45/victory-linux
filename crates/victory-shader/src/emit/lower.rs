@@ -12285,6 +12285,9 @@ impl<'a> Lower<'a> {
         if super::shader::records() != 0 && !sampler {
             return self.record_handle(index, nonuniform, props);
         }
+        if !sampler && (1..=9).contains(&(props.0 & 0xFF)) {
+            self.note_slot_use(index);
+        }
         let (index, bounded) = self.raw_twin(src, index, sampler, props);
         Ok(self
             .s
@@ -12636,6 +12639,9 @@ impl<'a> Lower<'a> {
                     _ => texture || !super::shader::records_carry_ranges(),
                 };
                 let slot = self.record_slot(locator, carried);
+                if texture {
+                    self.note_slot_use(slot);
+                }
                 let twins = super::shader::record_twins();
                 if twins != 0 && props.0 & 0xFF == 10 && props.1 == 0x405 {
                     let plane = self.s.m.i32(twins);
@@ -12649,6 +12655,53 @@ impl<'a> Lower<'a> {
                     .heap_handle_at(c, slot, false, nonuniform, props, false))
             }
         }
+    }
+
+    /// Notes that this program picks the texture at view heap slot `slot`
+    /// ([`super::shader::SLOT_USE`], when on): dword `1 + slot` of the use
+    /// buffer gets the frame number the host keeps in dword 0.
+    fn note_slot_use(&mut self, slot: V) {
+        use super::shader::{SLOT_USE, SLOT_USE_COUNT};
+        if !super::shader::slot_use() {
+            return;
+        }
+        let c = self.cur;
+        let h = self.s.root_uav_handle(SLOT_USE);
+        let (u, zero, al, one) = (
+            self.s.m.undef(self.s.t.i32),
+            self.s.m.i32(0),
+            self.s.m.i32(4),
+            self.s.m.i8(1),
+        );
+        let r = self.s.op(
+            c,
+            "rawBufferLoad.f32",
+            Attr::ReadOnly,
+            self.s.t.res_ret,
+            139,
+            &[h, zero, u, one, al],
+        );
+        let x = self.s.m.extract(c, r, 0);
+        let frame = self.as_int(x);
+        let last = self.s.m.i32(SLOT_USE_COUNT - 1);
+        let i32t = self.s.t.i32;
+        let slot = self
+            .s
+            .op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[slot, last]);
+        self.s.m.tag(slot, Tag::Clamp);
+        let k1 = self.s.m.i32(1);
+        let at = self.s.m.bin(c, Bin::Add, slot, k1);
+        let k2 = self.s.m.i32(2);
+        let at = self.s.m.bin(c, Bin::Shl, at, k2);
+        let void = self.s.t.void;
+        self.s.op(
+            c,
+            "rawBufferStore.i32",
+            Attr::NoUnwind,
+            void,
+            140,
+            &[h, at, u, frame, u, u, u, one, al],
+        );
     }
 
     fn address_handle(&mut self, lo: V, hi: V, len: Option<V>, nonuniform: bool, access: u32) -> V {
@@ -20964,6 +21017,63 @@ mod tests {
                 "places {places}"
             );
         }
+    }
+
+    /// `VICTORY_SLOT_USE`: off (unset or off) the translation is byte for byte
+    /// the same; on, a program that picks a texture notes its slot through the
+    /// root UAV `u<SLOT_USE>`, and one that picks only buffers has none.
+    #[test]
+    fn slot_use_notes_only_when_on() {
+        use super::super::shader::{SLOT_USE, SLOT_USE_HERE};
+        const TEXTURE: &[u32] = &[
+            0xBE820300, // s_mov_b32 s2, s0
+            0xBE830380, // s_mov_b32 s3, 0
+            0xF40C0201, 0xFA000000, // s_load_dwordx8 s[8:15], s[2:3], null
+            0xF4080401, 0xFA000040, // s_load_dwordx4 s[16:19], s[2:3], 0x40
+            0xBF8CC07F, // s_waitcnt lgkmcnt(0)
+            0xF0000108, 0x00020200, // image_load v2, v[0:1], s[8:15] dmask:0x1 dim:2D
+            0xE0701000, 0x80040200, // buffer_store_dword v2, v0, s[16:19], 0 offen
+            0xBF810000, // s_endpgm
+        ];
+        const BUFFER: &[u32] = &[
+            0xBE820300, // s_mov_b32 s2, s0
+            0xBE830380, // s_mov_b32 s3, 0
+            0xF4080201, 0xFA000000, // s_load_dwordx4 s[8:11], s[2:3], null
+            0xF4080401, 0xFA000040, // s_load_dwordx4 s[16:19], s[2:3], 0x40
+            0xBF8CC07F, // s_waitcnt lgkmcnt(0)
+            0xE0002000, 0x80020200, // buffer_load_format_x v2, v0, s[8:11], 0 idxen
+            0xE0701000, 0x80040200, // buffer_store_dword v2, v0, s[16:19], 0 offen
+            0xBF810000, // s_endpgm
+        ];
+        let lowered = |words: &[u32], dwords: u8, on: Option<bool>| {
+            SLOT_USE_HERE.set(on);
+            let (_, mut used) = texture_and_uav_tables();
+            used[0].dwords = dwords;
+            let l = lowered_with_records(words, used, 0, false);
+            SLOT_USE_HERE.set(None);
+            l
+        };
+        let unset = lowered(TEXTURE, 8, None);
+        let off = lowered(TEXTURE, 8, Some(false));
+        assert_eq!(unset.dxil, off.dxil, "off translates as unset, byte for byte");
+        assert!(!off.root_uavs.contains(&SLOT_USE));
+        let on = lowered(TEXTURE, 8, Some(true));
+        assert!(on.root_uavs.contains(&SLOT_USE), "the texture's slot is noted");
+        assert_ne!(on.dxil, off.dxil);
+        match super::super::validator::Validator::load(
+            super::super::validator::Validator::default_path().as_deref(),
+        ) {
+            Ok(mut v) => {
+                for l in [&off, &on] {
+                    let mut copy = l.dxil.clone();
+                    v.validate(&mut copy).expect("DXIL validation failed");
+                }
+            }
+            Err(e) => eprintln!("slot use: no DXIL validator here ({e}); not validated"),
+        }
+        let buffer = lowered(BUFFER, 4, Some(true));
+        assert!(!buffer.root_uavs.contains(&SLOT_USE), "a buffer is no texture");
+        assert_eq!(buffer.dxil, lowered(BUFFER, 4, None).dxil);
     }
 
     /// A constant buffer read through its record (scalar loads, as raw bytes) likewise.
