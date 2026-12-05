@@ -22,8 +22,14 @@ pub fn run(vk: &Vk) -> bool {
     }
     let s10f = ok;
     let bc = crate::s10bc::run(vk);
-    println!("SUMMARY2 S10F={} S10BC={}", if s10f { "OK" } else { "FAIL" }, if bc { "OK" } else { "FAIL" });
-    s10f && bc
+    let s5p = crate::s5p::run(vk);
+    println!(
+        "SUMMARY2 S10F={} S10BC={} S5P={}",
+        if s10f { "OK" } else { "FAIL" },
+        if bc { "OK" } else { "FAIL" },
+        if s5p { "OK" } else { "FAIL" }
+    );
+    s10f && bc && s5p
 }
 
 pub fn forced(vk: &Vk, case: &Case, eb: u32, format: vk::Format, flags: vk::ImageCreateFlags, measure: bool) -> Result<u64, String> {

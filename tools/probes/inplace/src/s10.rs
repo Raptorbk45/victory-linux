@@ -430,10 +430,14 @@ pub(crate) fn descriptor_layout(vk: &Vk) -> Result<vk::DescriptorSetLayout, Stri
 }
 
 pub(crate) fn alias_buffer(vk: &Vk, image: vk::Image, req: vk::MemoryRequirements, size: u64) -> Result<(vk::Buffer, vk::DeviceMemory), String> {
+    alias_buffer_usage(vk, image, req, size, vk::BufferUsageFlags::TRANSFER_DST)
+}
+
+pub(crate) fn alias_buffer_usage(vk: &Vk, image: vk::Image, req: vk::MemoryRequirements, size: u64, usage: vk::BufferUsageFlags) -> Result<(vk::Buffer, vk::DeviceMemory), String> {
     unsafe {
         let info = vk::BufferCreateInfo::default()
             .size(req.size.max(size).max(4))
-            .usage(vk::BufferUsageFlags::TRANSFER_DST)
+            .usage(usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
         let buffer = vk.device.create_buffer(&info, None).map_err(|e| format!("alias: {e}"))?;
         let breq = vk.device.get_buffer_memory_requirements(buffer);

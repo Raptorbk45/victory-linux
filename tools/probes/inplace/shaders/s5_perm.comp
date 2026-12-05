@@ -1,0 +1,16 @@
+#version 450
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer Src { uint s[]; };
+layout(std430, binding = 1) writeonly buffer Dst { uint d[]; };
+layout(std430, binding = 2) readonly buffer Perm { uint perm[]; };
+layout(push_constant) uniform P { uint elements; uint words; uint eb_log2; uint groups_x; uint limit; } p;
+void main() {
+    uint e = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * p.groups_x * 256u;
+    if (e >= p.elements) return;
+    uint so = e << p.eb_log2;
+    uint dof = (so & ~255u) | (perm[(so & 255u) >> p.eb_log2] << p.eb_log2);
+    uint di = dof >> 2;
+    uint si = so >> 2;
+    if (di + p.words > p.limit) return;
+    for (uint k = 0u; k < p.words; k++) d[di + k] = s[si + k];
+}
