@@ -176,7 +176,7 @@ pub(crate) fn binding_shows_card(at: usize, len: usize) -> bool {
 /// call of some 40 us in the thread that submits (run stats1: one per page
 /// bound, 8,000 to 12,000 a second in the drops), and a third to a half of
 /// the pages bound then were never asked for.
-fn hidden_until_wanted() -> bool {
+pub(crate) fn hidden_until_wanted() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         let asked = crate::switch::on("VICTORY_LAZY_HIDDEN");
