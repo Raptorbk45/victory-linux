@@ -2125,6 +2125,19 @@ fn null_sampler(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
     unsafe { host.device.CreateSampler(&desc, at) };
 }
 
+/// Since the last frame line: the fewest dynamic slots of a view heap
+/// found free after a take, in hundredths of its slots (100: none taken),
+/// and the tables refused for want of them ([`dynamic_taken`]).
+static DYNAMIC_LEAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(100);
+static DYNAMIC_REFUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The fewest dynamic slots found free since the last call, in percent of a
+/// heap's, and the tables refused for want of them.
+pub(crate) fn dynamic_taken() -> (u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (DYNAMIC_LEAST.swap(100, Relaxed), DYNAMIC_REFUSED.swap(0, Relaxed))
+}
+
 impl HostHeap {
     /// `n` consecutive free dynamic slots (view heaps only), taken until
     /// [`HostHeap::release`]: the first's index.
@@ -2163,6 +2176,7 @@ impl HostHeap {
             }
         }
         let Some(first) = found else {
+            DYNAMIC_REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if enough {
                 self.too_long
                     .fetch_min(n as u32, std::sync::atomic::Ordering::Relaxed);
@@ -2185,8 +2199,14 @@ impl HostHeap {
             started.elapsed().as_nanos() as u64,
         );
         taken[first..first + n].fill(true);
-        self.free
-            .fetch_sub(n as u32, std::sync::atomic::Ordering::Relaxed);
+        let free = self
+            .free
+            .fetch_sub(n as u32, std::sync::atomic::Ordering::Relaxed)
+            .saturating_sub(n as u32);
+        DYNAMIC_LEAST.fetch_min(
+            u64::from(free) * 100 / u64::from(self.dynamic.max(1)),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         *next = ((first + n) % end) as u32;
         let first = self.count + first as u32;
         for index in first..first + n as u32 {

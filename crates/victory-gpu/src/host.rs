@@ -2592,7 +2592,72 @@ mod relay_tests {
 /// The most host lists in the air before the flights are settled: their dynamic
 /// descriptor slots, upload memory and scratch chunks are held until then, and
 /// a frame's lists held all at once ran the slots out before (run 45).
-const LATE_MOST: usize = 256;
+/// `VICTORY_LATE_MOST=<n>` (64 to 4096; 256 if unset): another number, an
+/// experiment; with it `stats: late_most` says how close the dynamic slots
+/// came to running out, and a warning comes each second some ran out.
+fn late_most() -> usize {
+    static MOST: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *MOST.get_or_init(|| {
+        let most = parse_late_most(std::env::var("VICTORY_LATE_MOST").ok().as_deref());
+        if let Some(most) = most {
+            tracing::info!(
+                most,
+                "lists in the air at most before the lane waits for the card (VICTORY_LATE_MOST; 256 unset)"
+            );
+        }
+        most.unwrap_or(LATE_MOST_UNSET)
+    })
+}
+
+const LATE_MOST_UNSET: usize = 256;
+
+fn parse_late_most(value: Option<&str>) -> Option<usize> {
+    value
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .map(|n| n.clamp(64, 4096))
+}
+
+#[cfg(test)]
+mod late_most_tests {
+    #[test]
+    fn the_most_lists_in_the_air_is_a_number_within_bounds() {
+        use super::parse_late_most as p;
+        assert_eq!(p(None), None);
+        assert_eq!(p(Some(" 512 ")), Some(512));
+        assert_eq!(p(Some("8")), Some(64));
+        assert_eq!(p(Some("100000")), Some(4096));
+        assert_eq!(p(Some("many")), None);
+    }
+}
+
+/// The most lists in the air seen since the last frame line.
+static IN_AIR_MOST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Once a second: how close the lists in the air brought the dynamic
+/// descriptor slots to running out (`VICTORY_LATE_MOST`).
+fn late_most_line() {
+    let in_air = IN_AIR_MOST.swap(0, Ordering::Relaxed);
+    let (free_least, refused) = crate::descriptor::host::dynamic_taken();
+    let most = late_most();
+    if refused != 0 && most != LATE_MOST_UNSET {
+        tracing::warn!(
+            most,
+            refused,
+            free_least_percent = free_least,
+            "VICTORY_LATE_MOST: dynamic descriptor slots ran out this second (tables not made: draws lose their constants); use a lower number"
+        );
+    }
+    if crate::queuestats::level() != 0 {
+        tracing::info!(
+            target: "stats",
+            most,
+            in_air_most = in_air,
+            dynamic_free_least_pct = free_least,
+            dynamic_refused = refused,
+            "late_most"
+        );
+    }
+}
 
 struct PlacedFlight {
     number: u64,
@@ -2754,7 +2819,7 @@ struct Sent {
 ///    bottom-of-pipe write is known to satisfy, at an address a flight may
 ///    write ([`late_met`]);
 /// 4. the title blocks on a fence without an event;
-/// 5. the flights hold [`LATE_MOST`] host lists.
+/// 5. the flights hold [`late_most`] host lists.
 ///
 /// The present is none of them: the copy to the back buffer is sent as a
 /// flight of its own (`Host::execute_own`, a list of its own for each
@@ -3545,7 +3610,7 @@ fn late_threads() {
             fail(format_args!("no thread to reset the lists of submissions sent ahead: {e}"));
         }
         tracing::info!(
-            most = LATE_MOST,
+            most = late_most(),
             "submissions are sent to the card without a wait for each, and landed by a thread of its own"
         );
     });
@@ -3685,6 +3750,7 @@ fn relay_worker() {
 /// For the frame-rate line, with [`Flight`]: what the line of flights did
 /// per frame since the last one.
 fn late_line(frames: f64) {
+    late_most_line();
     let [sent, met, signals] =
         [0, 1, 2].map(|i| LATE_SENT[i].swap(0, Ordering::Relaxed) as f64 / frames);
     let [copies, fills, textures] =
@@ -3711,7 +3777,7 @@ fn late_line(frames: f64) {
         ms[WHY_READ],
         waits[WHY_RUN],
         ms[WHY_RUN],
-        LATE_MOST,
+        late_most(),
         waits[WHY_MOST],
         ms[WHY_MOST],
         waits[WHY_FENCE],
@@ -4527,7 +4593,8 @@ impl Host {
                     .into_iter()
                     .map(|(at, what, bytes)| Late::Write(at, what, bytes)),
             );
-            *flying >= LATE_MOST
+            IN_AIR_MOST.fetch_max(*flying as u64, Ordering::Relaxed);
+            *flying >= late_most()
         };
         LATE_SENT[0].fetch_add(1, Ordering::Relaxed);
         RELAY_MOVED.notify_one();
@@ -4535,7 +4602,7 @@ impl Host {
             self.settle(WHY_READ);
         } else if most {
             // Until there are fewer, not until there are none.
-            relay_wait(WHY_MOST, |line| line.lists < LATE_MOST);
+            relay_wait(WHY_MOST, |line| line.lists < late_most());
         } else {
             LINE_MOVED.notify_one();
         }
