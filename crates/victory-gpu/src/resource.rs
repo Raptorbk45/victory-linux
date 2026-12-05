@@ -2595,7 +2595,7 @@ fn take_idle(
 #[cfg(windows)]
 pub(crate) fn let_go_idle() {
     #[cfg(windows)]
-    crate::tex_in_place::let_go_idle();
+    crate::tex_borrowed::let_go_idle();
     use std::sync::atomic::Ordering::Relaxed;
     let measured = crate::texture::action_memory::room_on().then(crate::clock::Instant::now);
     // Copies replaced by ones with more levels, as any let go.
@@ -3116,7 +3116,7 @@ pub(crate) fn in_existing_heap(
     let (this, first) = match v {
         View::Placed(false, d, v) if d[0] != BUFFER => {
             let address = u64::from(v[10]) | u64::from(v[11]) << 32;
-            if crate::tex_in_place::known(address, &d) {
+            if crate::tex_borrowed::known(address, &d) {
                 return None;
             }
             placed = texture_at(address, &d)?;
@@ -3397,7 +3397,7 @@ fn hand_out_resource(
             crate::texback::replaced(resource.data() as usize);
         }
         if !fills(&desc) {
-            crate::tex_in_place::let_go(
+            crate::tex_borrowed::let_go(
                 resource.data() as u64,
                 footprint(&desc).map_or(0, |f| f.size),
                 crate::tex_in_place::Gone::Target,
@@ -3919,6 +3919,13 @@ pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<Placed> {
         static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         if SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 16 {
             tracing::warn!(target: "victory_gpu::tex_in_place", address = format_args!("{address:#x}"), "host copy asked for an in-place texture");
+        }
+    }
+    if crate::tex_permute::known(address, desc) {
+        crate::tex_permute::HOST_COPIED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        static SAID_P: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if SAID_P.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 16 {
+            tracing::warn!(target: "victory_gpu::tex_permute", address = format_args!("{address:#x}"), "host copy asked for a permuted texture");
         }
     }
     // Words 1 and 13 of the description are the filler of its layout

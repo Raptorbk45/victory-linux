@@ -766,9 +766,7 @@ pub(crate) fn texture_writes(mut ranges: Vec<(u64, u64)>, writer: &'static str) 
             .and_then(|v| u64::from_str_radix(v.trim_start_matches("0x"), 16).ok())
     });
     for &(start, end) in &ranges {
-        if crate::queuestats::level() != 0 {
-            crate::tex_in_place::covered(start, end);
-        }
+        crate::tex_borrowed::told(start, end);
         if trace.is_some_and(|at| start <= at && at < end) {
             tracing::info!(writer, start, end, "texture content written");
         }
@@ -847,11 +845,9 @@ pub(crate) fn remapped_by(at: usize, len: usize, origin: crate::texture::work::O
     /// Ranges kept until a pass takes them.
     const MOST: usize = 1 << 15;
     let (start, end) = (at as u64, at.saturating_add(len) as u64);
-    if crate::queuestats::level() != 0 {
-        crate::tex_in_place::covered(start, end);
-    }
+    crate::tex_borrowed::told(start, end);
     if origin == crate::texture::work::Origin::Gpu {
-        crate::tex_in_place::let_go(start, end - start, crate::tex_in_place::Gone::Landed);
+        crate::tex_borrowed::let_go(start, end - start, crate::tex_in_place::Gone::Landed);
     }
     if end <= SPANNED[0].load(Relaxed) || start >= SPANNED[1].load(Relaxed) {
         return;
@@ -3117,7 +3113,10 @@ impl HostHeap {
                 let here = in_place(v);
                 if here {
                     crate::tex_in_place::skipped();
+                } else if permuted(v) {
+                    crate::tex_permute::skipped();
                 }
+                let here = here || permuted(v);
                 !here
             }
             Some(View::Shader(r, _))
@@ -3667,7 +3666,7 @@ impl HostHeap {
             if let Some(texture) = waiting {
                 super::wait_for(texture, handle);
             }
-            let later = !for_draw && (view.is_buffer() || waiting.is_some()) && !in_place(&view);
+            let later = !for_draw && (view.is_buffer() || waiting.is_some()) && !borrowed(&view);
             // Another view of the placed texture the slot shows already (a
             // title that streams a texture in writes its view again with
             // more mips each time some arrive): the slot goes on showing
@@ -5076,7 +5075,7 @@ fn make_descriptor(
             if *unordered && resource[0] != 1 {
                 let memory = u64::from(desc[10]) | u64::from(desc[11]) << 32;
                 let bytes = crate::resource::placed_bytes(resource).unwrap_or(0);
-                crate::tex_in_place::let_go(memory, bytes, crate::tex_in_place::Gone::Uav);
+                crate::tex_borrowed::let_go(memory, bytes, crate::tex_in_place::Gone::Uav);
             }
             if let Some(view) = placed_texture(view) {
                 return make_descriptor(&view, at, None, shared);
@@ -5449,6 +5448,23 @@ fn in_place(view: &View) -> bool {
     crate::tex_in_place::resource(address, resource).is_some()
 }
 
+/// The placed texture `view` shows is served by a permuted image of ours
+/// (`crate::tex_permute`): made now, never queued, never waits.
+fn permuted(view: &View) -> bool {
+    let View::Placed(false, resource, desc) = view else {
+        return false;
+    };
+    if resource[0] == 1 || !crate::tex_permute::on() {
+        return false;
+    }
+    let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
+    crate::tex_permute::resource(address, resource).is_some()
+}
+
+fn borrowed(view: &View) -> bool {
+    in_place(view) || permuted(view)
+}
+
 fn in_place_srv(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<Kept> {
     let View::Placed(false, resource, desc) = view else {
         return None;
@@ -5457,7 +5473,10 @@ fn in_place_srv(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<Kept> {
         return None;
     }
     let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
-    let texture = crate::tex_in_place::resource(address, resource)?;
+    let (texture, permute) = match crate::tex_in_place::resource(address, resource) {
+        Some(t) => (t, false),
+        None => (crate::tex_permute::resource(address, resource)?, true),
+    };
     let words: &[u32; 10] = desc[..10].try_into().ok()?;
     // The title's view as it wrote it: its first level and level clamp
     // are what keep reads off levels not streamed in yet.
@@ -5465,7 +5484,11 @@ fn in_place_srv(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<Kept> {
     if !fits(&texture, Some(&mut d.Format), false)
         || victory_formats::in_place::is_typeless_bc(d.Format.0 as u32)
     {
-        crate::tex_in_place::give_up(address, resource);
+        if permute {
+            crate::tex_permute::give_up(address, resource);
+        } else {
+            crate::tex_in_place::give_up(address, resource);
+        }
         return None;
     }
     // SAFETY: a live texture and a slot of our heap.
@@ -5481,7 +5504,7 @@ pub(crate) fn placed_texture(view: &View) -> Option<PlacedView> {
     if resource[0] == BUFFER {
         return None;
     }
-    if in_place(view) {
+    if borrowed(view) {
         return None;
     }
     let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;

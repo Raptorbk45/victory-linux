@@ -84,7 +84,7 @@ pub(crate) fn gone(window: bool, bytes: u64) {
 /// that call over.
 pub fn title_memory_freeing(at: usize, len: usize) {
     #[cfg(windows)]
-    crate::tex_in_place::let_go(at as u64, len as u64, crate::tex_in_place::Gone::Freed);
+    crate::tex_borrowed::let_go(at as u64, len as u64, crate::tex_in_place::Gone::Freed);
     if STATS[0].load(Ordering::Relaxed) + STATS[2].load(Ordering::Relaxed) == 0 {
         return;
     }

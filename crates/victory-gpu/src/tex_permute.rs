@@ -10,7 +10,6 @@
 //! frames for writes nothing tells. Title memory is read through the
 //! unified-memory mirror (`um::gpu_at`), which is never unmapped: with
 //! `RADV_VUM_AUDIT=1` or `VICTORY_LAZY_HIDDEN` this stays off.
-#![allow(dead_code)]
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
@@ -41,6 +40,7 @@ struct Entry {
     shared: Arc<Image>,
     used: AtomicU64,
     /// Frame the last whole permutation was asked for.
+    #[allow(dead_code)]
     whole: AtomicU64,
 }
 
@@ -98,6 +98,7 @@ fn most() -> u64 {
 }
 
 /// Frames between whole permutations of a live texture (0: never).
+#[allow(dead_code)]
 pub(crate) fn full_every() -> u64 {
     static F: OnceLock<u64> = OnceLock::new();
     *F.get_or_init(|| {
@@ -397,6 +398,7 @@ enum Why {
     Size = 0,
     Type = 1,
     View = 2,
+    #[allow(dead_code)]
     Writer = 3,
     Heap = 4,
 }

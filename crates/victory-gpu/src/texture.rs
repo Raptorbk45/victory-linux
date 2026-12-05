@@ -985,13 +985,13 @@ static HOST_WRITTEN: Mutex<Option<std::collections::HashSet<usize>>> = Mutex::ne
 
 /// A host copy or resolve writes `resource`.
 pub(crate) fn host_written(resource: This) {
-    if crate::tex_in_place::any()
+    if crate::tex_borrowed::any()
         && let Some((at, desc)) = crate::resource::texture_memory(resource)
     {
         // SAFETY: 56 bytes in the description's layout.
         let words = unsafe { std::ptr::from_ref(&desc).cast::<[u32; 14]>().read_unaligned() };
         let bytes = crate::resource::placed_bytes(&words).unwrap_or(0);
-        crate::tex_in_place::let_go(at as u64, bytes, crate::tex_in_place::Gone::Copy);
+        crate::tex_borrowed::let_go(at as u64, bytes, crate::tex_in_place::Gone::Copy);
     }
     let new = {
         let mut set = HOST_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());

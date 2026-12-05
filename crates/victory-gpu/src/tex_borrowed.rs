@@ -188,27 +188,23 @@ pub(crate) fn refs(r: &ID3D12Resource) -> u32 {
 
 /// Memory written by the card or freed by the title: both kinds let go of
 /// what lies over it.
-#[allow(dead_code)]
 pub(crate) fn let_go(start: u64, len: u64, why: crate::tex_in_place::Gone) {
     crate::tex_in_place::let_go(start, len, why);
     crate::tex_permute::let_go(start, len, why);
 }
 
 /// Whether any texture of either kind is alive.
-#[allow(dead_code)]
 pub(crate) fn any() -> bool {
     crate::tex_in_place::any() || crate::tex_permute::any()
 }
 
 /// Whether a placed texture is served by an image of either kind.
-#[allow(dead_code)]
 pub(crate) fn known(address: u64, desc: &[u32; 14]) -> bool {
     crate::tex_in_place::known(address, desc) || crate::tex_permute::known(address, desc)
 }
 
 /// Told writes and remaps of title memory: counted for both, and the
 /// permuted images' pages there made due.
-#[allow(dead_code)]
 pub(crate) fn told(start: u64, end: u64) {
     if crate::queuestats::level() != 0 {
         crate::tex_in_place::covered(start, end);
@@ -217,7 +213,6 @@ pub(crate) fn told(start: u64, end: u64) {
 }
 
 /// Idle images of both kinds let go of (`resource::let_go_idle`).
-#[allow(dead_code)]
 pub(crate) fn let_go_idle() {
     crate::tex_in_place::let_go_idle();
     crate::tex_permute::let_go_idle();
