@@ -11,7 +11,7 @@
 //! unified-memory mirror (`um::gpu_at`), which is never unmapped: with
 //! `RADV_VUM_AUDIT=1` or `VICTORY_LAZY_HIDDEN` this stays off.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -69,10 +69,17 @@ struct Entry {
 enum Made {
     Texture(Box<Entry>),
     Refused,
+    Capped(u64),
     Later(u64),
 }
 
 static MADE: Mutex<Option<HashMap<(u64, [u32; 14]), Made>>> = Mutex::new(None);
+/// When a Refused or Capped entry was made (for the idle sweep).
+static MADE_AT: Mutex<BTreeMap<(u64, [u32; 14]), u64>> = Mutex::new(BTreeMap::new());
+static CAPPED_AT: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
+static REFUSED_AT: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
+/// Bumped whenever an image is let go of: a capped key retries then.
+static ROOM: AtomicU64 = AtomicU64::new(0);
 /// Live images by (start, serial): two keys may share an address.
 static LIVE: Mutex<BTreeMap<(u64, u64), Arc<Image>>> = Mutex::new(BTreeMap::new());
 static SERIAL: AtomicU64 = AtomicU64::new(0);
@@ -98,6 +105,14 @@ static REPERMUTED: AtomicU64 = AtomicU64::new(0);
 /// Card memory held by live images.
 static BYTES: AtomicU64 = AtomicU64::new(0);
 static FULL_BYTES: AtomicU64 = AtomicU64::new(0);
+static CAPPED: AtomicU64 = AtomicU64::new(0);
+static CAPPED_BYTES: AtomicU64 = AtomicU64::new(0);
+static EVICTED: AtomicU64 = AtomicU64::new(0);
+static SUPERSEDED: AtomicU64 = AtomicU64::new(0);
+static SHOWN: AtomicU64 = AtomicU64::new(0);
+static SHOWN_BYTES: AtomicU64 = AtomicU64::new(0);
+/// capped, refused, live, unseen (mode-5 bytes still detiled).
+static MISSED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -404,12 +419,17 @@ pub(crate) fn known(address: u64, desc: &[u32; 14]) -> bool {
 /// The permuted texture cannot serve a view (another format family, or its
 /// typeless format): from now on its host copy does.
 pub(crate) fn give_up(address: u64, desc: &[u32; 14]) {
+    let frame = crate::frame::current();
+    let k = key(address, desc);
     let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(map) = made.as_mut()
-        && let Some(Made::Texture(e)) = map.insert(key(address, desc), Made::Refused)
-    {
-        unlive(&e.shared);
-        retire(*e);
+    if let Some(map) = made.as_mut() {
+        let old = map.insert(k, Made::Refused);
+        MADE_AT.lock().unwrap_or_else(|e| e.into_inner()).insert(k, frame);
+        REFUSED_AT.lock().unwrap_or_else(|e| e.into_inner()).insert(address);
+        if let Some(Made::Texture(e)) = old {
+            unlive(&e.shared);
+            retire(*e);
+        }
     }
 }
 
@@ -434,23 +454,31 @@ pub(crate) fn resource(address: u64, desc: &[u32; 14]) -> Option<ID3D12Resource>
             return Some(e.shared.image().clone());
         }
         Some(Made::Refused) => return None,
+        Some(Made::Capped(at)) if capped_waits(*at, ROOM.load(Relaxed)) => return None,
         Some(Made::Later(at)) if *at == frame => return None,
         _ => {}
-    }
-    if COUNTS[8].load(Relaxed) >= most() {
-        COUNTS[7].fetch_add(1, Relaxed);
-        return None;
     }
     let len = crate::resource::placed_bytes(desc).unwrap_or(0);
     if crate::texture::host_written_over(address, len) || crate::resource::target_over(address, len) {
         map.insert(k, Made::Refused);
+        MADE_AT.lock().unwrap_or_else(|e| e.into_inner()).insert(k, frame);
+        REFUSED_AT.lock().unwrap_or_else(|e| e.into_inner()).insert(k.0);
         COUNTS[5].fetch_add(1, Relaxed);
         return None;
     }
-    if over_cap(BYTES.load(Relaxed), GRAVE_BYTES.load(Relaxed), len, max_mb()) {
-        map.insert(k, Made::Refused);
-        COUNTS[7].fetch_add(1, Relaxed);
-        return None;
+    supersede(map, address);
+    if COUNTS[8].load(Relaxed) >= most()
+        || over_cap(BYTES.load(Relaxed), GRAVE_BYTES.load(Relaxed), len, max_mb())
+    {
+        if !make_room(map, len) {
+            map.insert(k, Made::Capped(ROOM.load(Relaxed)));
+            MADE_AT.lock().unwrap_or_else(|e| e.into_inner()).insert(k, frame);
+            CAPPED_AT.lock().unwrap_or_else(|e| e.into_inner()).insert(k.0);
+            COUNTS[7].fetch_add(1, Relaxed);
+            CAPPED.fetch_add(1, Relaxed);
+            CAPPED_BYTES.fetch_add(len, Relaxed);
+            return None;
+        }
     }
     match make(address, &k.1) {
         Ok(shared) => {
@@ -458,6 +486,7 @@ pub(crate) fn resource(address: u64, desc: &[u32; 14]) -> Option<ID3D12Resource>
             LIVE.lock().unwrap_or_else(|e| e.into_inner()).insert((shared.start, shared.serial), shared.clone());
             LONGEST.fetch_max(shared.len, Relaxed);
             BYTES.fetch_add(shared.len, Relaxed);
+            MADE_AT.lock().unwrap_or_else(|e| e.into_inner()).remove(&k);
             map.insert(
                 k,
                 Made::Texture(Box::new(Entry {
@@ -479,8 +508,85 @@ pub(crate) fn resource(address: u64, desc: &[u32; 14]) -> Option<ID3D12Resource>
         }
         Err(No::Never(why)) => {
             map.insert(k, Made::Refused);
+            MADE_AT.lock().unwrap_or_else(|e| e.into_inner()).insert(k, frame);
+            REFUSED_AT.lock().unwrap_or_else(|e| e.into_inner()).insert(k.0);
             COUNTS[2 + why as usize].fetch_add(1, Relaxed);
             None
+        }
+    }
+}
+
+fn capped_waits(at: u64, room: u64) -> bool {
+    at == room
+}
+
+fn evictable(refs: u32, strong: usize) -> bool {
+    refs == 1 && strong == 2
+}
+
+fn evict_order(mut items: Vec<((u64, [u32; 14]), u64, u32, usize)>) -> Vec<(u64, [u32; 14])> {
+    items.retain(|&(_, _, refs, strong)| evictable(refs, strong));
+    items.sort_unstable_by_key(|&(_, used, _, _)| used);
+    items.into_iter().map(|(k, _, _, _)| k).collect()
+}
+
+/// Lets go of the least recently used images no slot, list or job holds
+/// until `len` more fits under the caps; superseded ones went already.
+fn make_room(map: &mut HashMap<(u64, [u32; 14]), Made>, len: u64) -> bool {
+    let fits = || {
+        !over_cap(BYTES.load(Relaxed), GRAVE_BYTES.load(Relaxed), len, max_mb())
+            && COUNTS[8].load(Relaxed) < most()
+    };
+    if fits() {
+        return true;
+    }
+    let items: Vec<_> = map
+        .iter()
+        .filter_map(|(k, m)| match m {
+            Made::Texture(e) => Some((
+                *k,
+                e.used.load(Relaxed),
+                b::refs(e.shared.image()),
+                Arc::strong_count(&e.shared),
+            )),
+            _ => None,
+        })
+        .collect();
+    for k in evict_order(items) {
+        if fits() {
+            break;
+        }
+        if let Some(Made::Texture(e)) = map.remove(&k) {
+            unlive(&e.shared);
+            EVICTED.fetch_add(1, Relaxed);
+            retire(*e);
+        }
+    }
+    sweep();
+    fits()
+}
+
+/// A live image in the same address a new key is taking: when nothing shows
+/// it (and no job holds it), let it go so the new one takes its place.
+fn supersede(map: &mut HashMap<(u64, [u32; 14]), Made>, address: u64) {
+    let serials: Vec<u64> = {
+        let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+        live.range((address, 0)..(address.saturating_add(1), 0))
+            .filter(|(_, i)| b::refs(i.image()) == 1 && Arc::strong_count(i) == 2)
+            .map(|(&(_, serial), _)| serial)
+            .collect()
+    };
+    for serial in serials {
+        let k = map.iter().find_map(|(k, m)| match m {
+            Made::Texture(e) if e.shared.serial == serial => Some(*k),
+            _ => None,
+        });
+        if let Some(k) = k
+            && let Some(Made::Texture(e)) = map.remove(&k)
+        {
+            unlive(&e.shared);
+            SUPERSEDED.fetch_add(1, Relaxed);
+            retire(*e);
         }
     }
 }
@@ -651,6 +757,7 @@ fn unlive(image: &Image) {
     LIVE.lock().unwrap_or_else(|e| e.into_inner()).remove(&(image.start, image.serial));
     BYTES.fetch_sub(image.len, Relaxed);
     COUNTS[8].fetch_sub(1, Relaxed);
+    ROOM.fetch_add(1, Relaxed);
 }
 
 fn grave_ready(strong: usize, refs: u32) -> bool {
@@ -702,6 +809,37 @@ pub(crate) fn let_go_idle() {
             }
             _ => true,
         });
+        let mut stale = Vec::new();
+        {
+            let mut ages = MADE_AT.lock().unwrap_or_else(|e| e.into_inner());
+            let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+            for (k, v) in map.iter() {
+                if !matches!(v, Made::Refused | Made::Capped(_)) {
+                    continue;
+                }
+                if live.range((k.0, 0)..(k.0.saturating_add(1), 0)).next().is_some() {
+                    continue;
+                }
+                let age = *ages.entry(*k).or_insert(now);
+                if now.saturating_sub(age) > IDLE_FRAMES {
+                    stale.push(*k);
+                }
+            }
+        }
+        for k in stale {
+            map.remove(&k);
+            MADE_AT.lock().unwrap_or_else(|e| e.into_inner()).remove(&k);
+        }
+        let capped: BTreeSet<u64> = map
+            .iter()
+            .filter_map(|((a, _), m)| matches!(m, Made::Capped(_)).then_some(*a))
+            .collect();
+        let refused: BTreeSet<u64> = map
+            .iter()
+            .filter_map(|((a, _), m)| matches!(m, Made::Refused).then_some(*a))
+            .collect();
+        CAPPED_AT.lock().unwrap_or_else(|e| e.into_inner()).retain(|a| capped.contains(a));
+        REFUSED_AT.lock().unwrap_or_else(|e| e.into_inner()).retain(|a| refused.contains(a));
     }
     for e in gone {
         unlive(&e.shared);
@@ -723,6 +861,7 @@ pub(crate) fn let_go(start: u64, len: u64, why: Gone) {
         return;
     }
     let end = start.saturating_add(len);
+    let frame = crate::frame::current();
     let hit: Vec<u64> = {
         let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
         overlapping(&live, start, end).map(|i| i.serial).collect()
@@ -734,10 +873,12 @@ pub(crate) fn let_go(start: u64, len: u64, why: Gone) {
     {
         let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(map) = made.as_mut() {
-            for v in map.values_mut() {
+            for (k, v) in map.iter_mut() {
                 if matches!(v, Made::Texture(e) if hit.contains(&e.shared.serial))
                     && let Made::Texture(e) = std::mem::replace(v, Made::Refused)
                 {
+                    MADE_AT.lock().unwrap_or_else(|e| e.into_inner()).insert(*k, frame);
+                    REFUSED_AT.lock().unwrap_or_else(|e| e.into_inner()).insert(e.shared.start);
                     gone.push(*e);
                 }
             }
@@ -764,6 +905,29 @@ pub(crate) fn skipped() {
     SKIPPED.fetch_add(1, Relaxed);
 }
 
+fn missed_kind(live: bool, capped: bool, refused: bool) -> usize {
+    if live { 2 } else if capped { 0 } else if refused { 1 } else { 3 }
+}
+
+/// A mode-5 BC texture still detiled: capped, refused, live or never asked?
+pub(crate) fn missed(at: u64, len: u64) {
+    if !on() || len == 0 {
+        return;
+    }
+    let end = at.saturating_add(len);
+    let live = {
+        let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+        overlapping(&live, at, end).next().is_some()
+    };
+    if live {
+        MISSED[missed_kind(true, false, false)].fetch_add(len, Relaxed);
+        return;
+    }
+    let capped = CAPPED_AT.lock().unwrap_or_else(|e| e.into_inner()).range(at..end).next().is_some();
+    let refused = REFUSED_AT.lock().unwrap_or_else(|e| e.into_inner()).range(at..end).next().is_some();
+    MISSED[missed_kind(false, capped, refused)].fetch_add(len, Relaxed);
+}
+
 /// Asks whole permutations of live textures whose last one is
 /// `full_every()` seconds old, at most `FULL_BYTES_A_CALL` and
 /// `FULL_A_CALL` textures a call (the call comes once per frame-rate line).
@@ -772,6 +936,19 @@ const FULL_A_CALL: usize = 256;
 
 pub(crate) fn tick() {
     sweep();
+    {
+        let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut shown = 0u64;
+        let mut bytes = 0u64;
+        for i in live.values() {
+            if b::refs(i.image()) > 1 {
+                shown += 1;
+                bytes += i.len;
+            }
+        }
+        SHOWN.store(shown, Relaxed);
+        SHOWN_BYTES.store(bytes, Relaxed);
+    }
     let every = full_every();
     if every == 0 || !any() {
         return;
@@ -830,6 +1007,8 @@ pub(crate) fn line(frames: f64) {
         card_mb = BYTES.load(Relaxed) >> 20,
         grave = GRAVE.lock().unwrap_or_else(|e| e.into_inner()).len(),
         grave_mb = GRAVE_BYTES.load(Relaxed) >> 20,
+        capped = CAPPED.swap(0, Relaxed),
+        capped_mb = crate::two(CAPPED_BYTES.swap(0, Relaxed) as f64 / 1e6 / frames),
         gone_copy = g[0],
         gone_target = g[1],
         gone_uav = g[2],
@@ -840,6 +1019,14 @@ pub(crate) fn line(frames: f64) {
         full = d[2],
         full_mb = crate::two(FULL_BYTES.swap(0, Relaxed) as f64 / 1e6 / frames),
         repermuted = REPERMUTED.swap(0, Relaxed),
+        evicted = EVICTED.swap(0, Relaxed),
+        superseded = SUPERSEDED.swap(0, Relaxed),
+        shown = SHOWN.load(Relaxed),
+        shown_mb = SHOWN_BYTES.load(Relaxed) >> 20,
+        missed_capped_mb = crate::two(MISSED[0].swap(0, Relaxed) as f64 / 1e6 / frames),
+        missed_refused_mb = crate::two(MISSED[1].swap(0, Relaxed) as f64 / 1e6 / frames),
+        missed_live_mb = crate::two(MISSED[2].swap(0, Relaxed) as f64 / 1e6 / frames),
+        missed_unseen_mb = crate::two(MISSED[3].swap(0, Relaxed) as f64 / 1e6 / frames),
         hook_ms = crate::two(crate::tex_borrowed::HOOK_NS.swap(0, Relaxed) as f64 / 1e6 / frames),
         dropped_unmapped = d[3],
         host_copied = HOST_COPIED.load(Relaxed),
@@ -852,7 +1039,33 @@ pub(crate) fn line(frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{add_dirty, coalesce, full_due, grave_ready, over_cap};
+    use super::{add_dirty, capped_waits, coalesce, evict_order, full_due, grave_ready, missed_kind, over_cap};
+
+    #[test]
+    fn capped_keys_retry_after_room_is_freed() {
+        assert!(capped_waits(5, 5));
+        assert!(!capped_waits(4, 5));
+    }
+
+    #[test]
+    fn evict_order_never_takes_a_shown_texture() {
+        let k = |n: u64| (n, [0u32; 14]);
+        let order = evict_order(vec![
+            (k(1), 30, 1, 2),
+            (k(2), 10, 1, 2),
+            (k(3), 20, 1, 3),
+            (k(4), 0, 2, 2),
+        ]);
+        assert_eq!(order, vec![k(2), k(1)]);
+    }
+
+    #[test]
+    fn missed_counts_are_classified_for_mode_5() {
+        assert_eq!(missed_kind(true, false, false), 2);
+        assert_eq!(missed_kind(false, true, false), 0);
+        assert_eq!(missed_kind(false, false, true), 1);
+        assert_eq!(missed_kind(false, false, false), 3);
+    }
 
     #[test]
     fn dirty_ranges_merge_without_duplicates() {

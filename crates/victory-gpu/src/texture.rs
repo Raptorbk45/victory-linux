@@ -2103,6 +2103,9 @@ impl Staging {
         if desc.swizzle.0 == 10 && desc.block > 1 && self.layout.slices == 1 {
             crate::tex_in_place::missed(self.memory as u64, tiled.len() as u64);
         }
+        if desc.swizzle.0 == 5 && desc.block > 1 && self.layout.slices == 1 {
+            crate::tex_permute::missed(self.memory as u64, tiled.len() as u64);
+        }
         self.dirty_levels
             .store(u32::MAX, std::sync::atomic::Ordering::Release);
         self.dirty.store(true, std::sync::atomic::Ordering::Release);
