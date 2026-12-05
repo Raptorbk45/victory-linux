@@ -9,7 +9,9 @@
 //! What tells of a change since the threads read (noted before the read):
 //! - the kernel's write watch, or the guards of view memory whose blocks
 //!   were all read-only and noted ([`crate::watch::tracked`]): memory with
-//!   neither is not read ahead;
+//!   neither is not read ahead, unless `VICTORY_STAGE_AHEAD=guard`, with
+//!   which view memory is guarded for it as a table's texture is
+//!   ([`crate::watch::writes`]): the title's writes to it then fault once;
 //! - mappings, unmappings, DirectStorage and file writes, the card's writes
 //!   landed and guards given back ([`crate::descriptor::host::remapped_by`]),
 //!   and content writes told to texture passes
@@ -48,6 +50,15 @@ pub(crate) fn on() -> bool {
             );
         }
         on
+    })
+}
+
+/// `VICTORY_STAGE_AHEAD=guard`: view memory not guarded yet is guarded for
+/// the read.
+fn guard() -> bool {
+    static GUARD: OnceLock<bool> = OnceLock::new();
+    *GUARD.get_or_init(|| {
+        std::env::var("VICTORY_STAGE_AHEAD").is_ok_and(|v| v.trim() == "guard")
     })
 }
 
@@ -159,7 +170,7 @@ fn decide(since: Since, written: Option<bool>) -> Option<Redo> {
 }
 
 /// Counts since the last line, see the line.
-static COUNTS: [AtomicU64; 14] = [const { AtomicU64::new(0) }; 14];
+static COUNTS: [AtomicU64; 15] = [const { AtomicU64::new(0) }; 15];
 const OFFERED: usize = 0;
 const FULL: usize = 1;
 const READ: usize = 2;
@@ -171,6 +182,8 @@ const WAITS: usize = 7;
 const WAIT_NANOS: usize = 8;
 /// Then by [`Redo`], in its order.
 const REDO: usize = 9;
+/// Guarded for the read (`VICTORY_STAGE_AHEAD=guard`).
+const GUARDED: usize = 14;
 
 fn count(at: usize, n: u64) {
     COUNTS[at].fetch_add(n, Relaxed);
@@ -256,7 +269,13 @@ fn read_ahead(staging: &Staging) {
     let offered = staging.ahead_marks[1].load(Relaxed);
     let number = log_now();
     let asking = if log_since(offered, start as u64, end as u64) == Since::Clean {
-        crate::watch::tracked(start, end).map(|(now, _)| now)
+        crate::watch::tracked(start, end)
+            .or_else(|| {
+                let guarded = guard().then(|| crate::watch::writes(start, end, true))??;
+                count(GUARDED, 1);
+                Some(guarded)
+            })
+            .map(|(now, _)| now)
     } else {
         None
     };
@@ -373,6 +392,7 @@ pub(crate) fn line(frames: f64) {
         redo_changed = per(REDO + Redo::Changed as usize),
         redo_written = per(REDO + Redo::Written as usize),
         redo_lost = per(REDO + Redo::Lost as usize),
+        guarded = per(GUARDED),
         queued_mb = crate::two(WAITING.load(Relaxed) as f64 / 1048576.0),
         "stage_ahead"
     );
