@@ -8,7 +8,6 @@
 //! image never reads an unmapped address; `RADV_VUM_AUDIT=1` (which unmaps)
 //! and `VICTORY_LAZY_HIDDEN` (which leaves texture pages as zeros) turn this
 //! off. After LloydNicholson/VIctory-xmem `f0ed7233`.
-#![allow(dead_code)]
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
@@ -86,6 +85,7 @@ struct Vk {
 }
 
 /// Why a texture was let go of after it was made (`stats: tex_in_place`).
+#[allow(dead_code)]
 #[derive(Clone, Copy)]
 pub(crate) enum Gone {
     /// A copy or resolve of the title wrote its memory (`texture::host_written`).
@@ -129,6 +129,7 @@ static GONE: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 /// Host copies asked for in-place textures (must stay 0), slots kept out of
 /// the texture queue, bytes of told writes and remaps inside live textures,
 /// released (I-1c).
+#[allow(dead_code)]
 pub(crate) static IN_PLACE_COPIED: AtomicU64 = AtomicU64::new(0);
 static SKIPPED: AtomicU64 = AtomicU64::new(0);
 static COVERED: AtomicU64 = AtomicU64::new(0);
@@ -170,6 +171,7 @@ fn key(address: u64, desc: &[u32; 14]) -> (u64, [u32; 14]) {
 }
 
 /// Whether an in-place texture exists for this placed texture already.
+#[allow(dead_code)]
 pub(crate) fn known(address: u64, desc: &[u32; 14]) -> bool {
     on() && in_place::candidate(desc)
         && MADE
@@ -511,6 +513,7 @@ pub(crate) fn let_go(start: u64, len: u64, why: Gone) {
 }
 
 /// Whether any texture is in place (cheap test for hooks on hot paths).
+#[allow(dead_code)]
 pub(crate) fn any() -> bool {
     COUNTS[8].load(Relaxed) != 0
 }
@@ -535,6 +538,7 @@ pub(crate) fn skipped() {
 }
 
 /// The 1 s stats line (with `VICTORY_QUEUE_STATS`).
+#[allow(dead_code)]
 pub(crate) fn line(frames: f64) {
     if !on() || crate::queuestats::level() == 0 {
         return;

@@ -766,6 +766,9 @@ pub(crate) fn texture_writes(mut ranges: Vec<(u64, u64)>, writer: &'static str) 
             .and_then(|v| u64::from_str_radix(v.trim_start_matches("0x"), 16).ok())
     });
     for &(start, end) in &ranges {
+        if crate::queuestats::level() != 0 {
+            crate::tex_in_place::covered(start, end);
+        }
         if trace.is_some_and(|at| start <= at && at < end) {
             tracing::info!(writer, start, end, "texture content written");
         }
@@ -844,6 +847,12 @@ pub(crate) fn remapped_by(at: usize, len: usize, origin: crate::texture::work::O
     /// Ranges kept until a pass takes them.
     const MOST: usize = 1 << 15;
     let (start, end) = (at as u64, at.saturating_add(len) as u64);
+    if crate::queuestats::level() != 0 {
+        crate::tex_in_place::covered(start, end);
+    }
+    if origin == crate::texture::work::Origin::Gpu {
+        crate::tex_in_place::let_go(start, end - start, crate::tex_in_place::Gone::Landed);
+    }
     if end <= SPANNED[0].load(Relaxed) || start >= SPANNED[1].load(Relaxed) {
         return;
     }
@@ -3103,9 +3112,13 @@ impl HostHeap {
         // uploaded): slots written with a placed texture view, and with a
         // view of a texture object.
         let texture = match view {
-            Some(View::Placed(false, resource, _)) if resource[0] != 1 => {
+            Some(v @ View::Placed(false, resource, _)) if resource[0] != 1 => {
                 PLACED_TEXTURE_SLOTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                true
+                let here = in_place(v);
+                if here {
+                    crate::tex_in_place::skipped();
+                }
+                !here
             }
             Some(View::Shader(r, _))
                 if crate::resource::buffer_bytes(*r as crate::object::This).is_none() =>
@@ -3654,7 +3667,7 @@ impl HostHeap {
             if let Some(texture) = waiting {
                 super::wait_for(texture, handle);
             }
-            let later = !for_draw && (view.is_buffer() || waiting.is_some());
+            let later = !for_draw && (view.is_buffer() || waiting.is_some()) && !in_place(&view);
             // Another view of the placed texture the slot shows already (a
             // title that streams a texture in writes its view again with
             // more mips each time some arrive): the slot goes on showing
@@ -5057,6 +5070,14 @@ fn make_descriptor(
             Some(None)
         }
         View::Placed(unordered, resource, desc) => {
+            if !*unordered && let Some(kept) = in_place_srv(view, at) {
+                return Some(kept);
+            }
+            if *unordered && resource[0] != 1 {
+                let memory = u64::from(desc[10]) | u64::from(desc[11]) << 32;
+                let bytes = crate::resource::placed_bytes(resource).unwrap_or(0);
+                crate::tex_in_place::let_go(memory, bytes, crate::tex_in_place::Gone::Uav);
+            }
             if let Some(view) = placed_texture(view) {
                 return make_descriptor(&view, at, None, shared);
             }
@@ -5415,12 +5436,52 @@ pub(crate) fn shown_copy(view: &View) -> Option<std::sync::Arc<crate::resource::
     }
 }
 
+/// The placed texture `view` shows is sampled where the title put it
+/// (`crate::tex_in_place`): made now, never queued, never waits.
+fn in_place(view: &View) -> bool {
+    let View::Placed(false, resource, desc) = view else {
+        return false;
+    };
+    if resource[0] == 1 || !crate::tex_in_place::on() {
+        return false;
+    }
+    let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
+    crate::tex_in_place::resource(address, resource).is_some()
+}
+
+fn in_place_srv(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<Kept> {
+    let View::Placed(false, resource, desc) = view else {
+        return None;
+    };
+    if resource[0] == 1 {
+        return None;
+    }
+    let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
+    let texture = crate::tex_in_place::resource(address, resource)?;
+    let words: &[u32; 10] = desc[..10].try_into().ok()?;
+    // The title's view as it wrote it: its first level and level clamp
+    // are what keep reads off levels not streamed in yet.
+    let mut d = srv_desc(words);
+    if !fits(&texture, Some(&mut d.Format), false)
+        || victory_formats::in_place::is_typeless_bc(d.Format.0 as u32)
+    {
+        crate::tex_in_place::give_up(address, resource);
+        return None;
+    }
+    // SAFETY: a live texture and a slot of our heap.
+    unsafe { host()?.device.CreateShaderResourceView(&texture, Some(&d), at) };
+    Some(Some(texture))
+}
+
 pub(crate) fn placed_texture(view: &View) -> Option<PlacedView> {
     const BUFFER: u32 = 1;
     let View::Placed(false, resource, desc) = view else {
         return None;
     };
     if resource[0] == BUFFER {
+        return None;
+    }
+    if in_place(view) {
         return None;
     }
     let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
@@ -6654,5 +6715,14 @@ mod tests {
         let last = first + heap.dynamic - 1;
         heap.release(last, 1);
         assert_eq!(heap.dynamic(2), None);
+    }
+
+    #[test]
+    fn in_place_is_off_without_the_switch() {
+        let mut d = [0u32; 14];
+        d[0] = 3; d[4] = 256; d[6] = 256; d[7] = 1 | 9 << 16; d[8] = 71; d[9] = 1; d[11] = 0x10a;
+        let mut v = [0u32; 16];
+        v[10] = 0x1000_0000;
+        assert!(!in_place(&View::Placed(false, d, v)));
     }
 }
