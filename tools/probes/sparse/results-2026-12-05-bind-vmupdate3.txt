@@ -1,0 +1,153 @@
+# PASS 1: bind, 4 frames, WITH the validation layer (aborts on ERROR), vm_update_mode=3, 2026-12-05 01:39:30
+VVL messenger: on (ERROR aborts)
+DEVICE AMD Radeon RX 7700 XT (RADV NAVI32) | radv Mesa 26.3.1 (git-fec8830e9c)
+SPARSE features: binding=1 residencyBuffer=1 nonResidentStrict=1 int64=1
+FAMILY 0: GRAPHICS | COMPUTE | TRANSFER | SPARSE_BINDING x1
+FAMILY 1: COMPUTE | TRANSFER | SPARSE_BINDING x4
+FAMILY 2: VIDEO_DECODE_KHR x1
+FAMILY 3: VIDEO_ENCODE_KHR x1
+FAMILY 4: SPARSE_BINDING x1
+GUARD OK /mnt/fast/victorylinux/.scratch/mesa-inplace-inst/lib/libvulkan_radeon.so
+SPARSE buffer: 64 MiB, alignment 64 KiB, types 0x2d
+SPARSE setup OK: 1024 pages bound, every one read back with its tag
+SPARSE general k=1 call: n=4 mean=126us p50=129 p95=143 max=143
+SPARSE general k=1 bind->signal: n=2 mean=146us p50=153 p95=153 max=153 (~146.0 us per range)
+SPARSE general k=1 bind->read done: n=2 mean=222us p50=243 p95=243 max=243
+SPARSE general k=1 reads: OK
+SPARSE general k=64 call: n=4 mean=6348us p50=6418 p95=6490 max=6490
+SPARSE general k=64 bind->signal: n=2 mean=6455us p50=6608 p95=6608 max=6608 (~100.9 us per range)
+SPARSE general k=64 bind->read done: n=2 mean=6534us p50=6681 p95=6681 max=6681
+SPARSE general k=64 reads: OK
+SPARSE general k=256 call: n=4 mean=26158us p50=26218 p95=26777 max=26777
+SPARSE general k=256 bind->signal: n=2 mean=26185us p50=26793 p95=26793 max=26793 (~102.3 us per range)
+SPARSE general k=256 bind->read done: n=2 mean=26345us p50=26413 p95=26413 max=26413
+SPARSE general k=256 reads: OK
+SPARSE general k=512 call: n=4 mean=52365us p50=52476 p95=53232 max=53232
+SPARSE general k=512 bind->signal: n=2 mean=52539us p50=53245 p95=53245 max=53245 (~102.6 us per range)
+SPARSE general k=512 bind->read done: n=2 mean=52431us p50=52708 p95=52708 max=52708
+SPARSE general k=512 reads: OK
+SPARSE general k=512 contiguous call: n=4 mean=288us p50=69 p95=952 max=952
+SPARSE general k=512 bind->signal: n=2 mean=78us p50=80 p95=80 max=80 (~78.0 us per range)
+SPARSE general k=512 bind->read done: n=2 mean=669us p50=1151 p95=1151 max=1151
+SPARSE general k=512 reads: OK
+SPARSE sparse k=1 call: n=4 mean=103us p50=105 p95=105 max=105
+SPARSE sparse k=1 bind->signal: n=2 mean=134us p50=140 p95=140 max=140 (~133.7 us per range)
+SPARSE sparse k=1 bind->read done: n=2 mean=219us p50=252 p95=252 max=252
+SPARSE sparse k=1 reads: OK
+SPARSE sparse k=64 call: n=4 mean=5693us p50=5725 p95=5781 max=5781
+SPARSE sparse k=64 bind->signal: n=2 mean=6032us p50=6098 p95=6098 max=6098 (~94.2 us per range)
+SPARSE sparse k=64 bind->read done: n=2 mean=6243us p50=6297 p95=6297 max=6297
+SPARSE sparse k=64 reads: OK
+SPARSE sparse k=256 call: n=4 mean=24764us p50=25315 p95=25378 max=25378
+SPARSE sparse k=256 bind->signal: n=2 mean=26363us p50=26765 p95=26765 max=26765 (~103.0 us per range)
+SPARSE sparse k=256 bind->read done: n=2 mean=26138us p50=26866 p95=26866 max=26866
+SPARSE sparse k=256 reads: OK
+SPARSE sparse k=512 call: n=4 mean=48776us p50=48852 p95=49670 max=49670
+SPARSE sparse k=512 bind->signal: n=2 mean=51695us p50=52311 p95=52311 max=52311 (~101.0 us per range)
+SPARSE sparse k=512 bind->read done: n=2 mean=51514us p50=51761 p95=51761 max=51761
+SPARSE sparse k=512 reads: OK
+SPARSE sparse k=512 contiguous call: n=4 mean=63us p50=55 p95=92 max=92
+SPARSE sparse k=512 bind->signal: n=2 mean=82us p50=85 p95=85 max=85 (~81.8 us per range)
+SPARSE sparse k=512 bind->read done: n=2 mean=672us p50=1152 p95=1152 max=1152
+SPARSE sparse k=512 reads: OK
+SPARSE compute k=1 call: n=4 mean=128us p50=125 p95=146 max=146
+SPARSE compute k=1 bind->signal: n=2 mean=146us p50=149 p95=149 max=149 (~146.3 us per range)
+SPARSE compute k=1 bind->read done: n=2 mean=333us p50=442 p95=442 max=442
+SPARSE compute k=1 reads: OK
+SPARSE compute k=64 call: n=4 mean=6458us p50=6435 p95=6633 max=6633
+SPARSE compute k=64 bind->signal: n=2 mean=6892us p50=6953 p95=6953 max=6953 (~107.7 us per range)
+SPARSE compute k=64 bind->read done: n=2 mean=6765us p50=6815 p95=6815 max=6815
+SPARSE compute k=64 reads: OK
+SPARSE compute k=256 call: n=4 mean=26494us p50=26834 p95=27314 max=27314
+SPARSE compute k=256 bind->signal: n=2 mean=26408us p50=27330 p95=27330 max=27330 (~103.2 us per range)
+SPARSE compute k=256 bind->read done: n=2 mean=26816us p50=27059 p95=27059 max=27059
+SPARSE compute k=256 reads: OK
+SPARSE compute k=512 call: n=4 mean=53285us p50=53715 p95=53855 max=53855
+SPARSE compute k=512 bind->signal: n=2 mean=53253us p50=53871 p95=53871 max=53871 (~104.0 us per range)
+SPARSE compute k=512 bind->read done: n=2 mean=53593us p50=53978 p95=53978 max=53978
+SPARSE compute k=512 reads: OK
+SPARSE compute k=512 contiguous call: n=4 mean=292us p50=78 p95=950 max=950
+SPARSE compute k=512 bind->signal: n=2 mean=80us p50=81 p95=81 max=81 (~79.7 us per range)
+SPARSE compute k=512 bind->read done: n=2 mean=700us p50=1175 p95=1175 max=1175
+SPARSE compute k=512 reads: OK
+SUMMARY OK
+rc=0
+--- journal
+kernel: limpio
+
+# PASS 2: bind, 40 frames, no validation layer (same binary and code path as pass 1), vm_update_mode=3, 2026-12-05 01:39:40
+VVL messenger: on (ERROR aborts)
+DEVICE AMD Radeon RX 7700 XT (RADV NAVI32) | radv Mesa 26.3.1 (git-fec8830e9c)
+SPARSE features: binding=1 residencyBuffer=1 nonResidentStrict=1 int64=1
+FAMILY 0: GRAPHICS | COMPUTE | TRANSFER | SPARSE_BINDING x1
+FAMILY 1: COMPUTE | TRANSFER | SPARSE_BINDING x4
+FAMILY 2: VIDEO_DECODE_KHR x1
+FAMILY 3: VIDEO_ENCODE_KHR x1
+FAMILY 4: SPARSE_BINDING x1
+GUARD OK /mnt/fast/victorylinux/.scratch/mesa-inplace-inst/lib/libvulkan_radeon.so
+SPARSE buffer: 64 MiB, alignment 64 KiB, types 0x2d
+SPARSE setup OK: 1024 pages bound, every one read back with its tag
+SPARSE general k=1 call: n=40 mean=8us p50=8 p95=9 max=16
+SPARSE general k=1 bind->signal: n=20 mean=9us p50=9 p95=12 max=12 (~9.2 us per range)
+SPARSE general k=1 bind->read done: n=20 mean=52us p50=52 p95=72 max=72
+SPARSE general k=1 reads: OK
+SPARSE general k=64 call: n=40 mean=337us p50=336 p95=346 max=347
+SPARSE general k=64 bind->signal: n=20 mean=337us p50=338 p95=342 max=342 (~5.3 us per range)
+SPARSE general k=64 bind->read done: n=20 mean=520us p50=521 p95=522 max=522
+SPARSE general k=64 reads: OK
+SPARSE general k=256 call: n=40 mean=1403us p50=1317 p95=1813 max=1815
+SPARSE general k=256 bind->signal: n=20 mean=1401us p50=1330 p95=1817 max=1817 (~5.5 us per range)
+SPARSE general k=256 bind->read done: n=20 mean=1565us p50=1476 p95=1984 max=1984
+SPARSE general k=256 reads: OK
+SPARSE general k=512 call: n=40 mean=2626us p50=2594 p95=2796 max=2842
+SPARSE general k=512 bind->signal: n=20 mean=2624us p50=2597 p95=2787 max=2787 (~5.1 us per range)
+SPARSE general k=512 bind->read done: n=20 mean=2821us p50=2782 p95=3042 max=3042
+SPARSE general k=512 reads: OK
+SPARSE general k=512 contiguous call: n=40 mean=31us p50=9 p95=10 max=867
+SPARSE general k=512 bind->signal: n=20 mean=11us p50=11 p95=12 max=12 (~10.6 us per range)
+SPARSE general k=512 bind->read done: n=20 mean=153us p50=106 p95=1041 max=1041
+SPARSE general k=512 reads: OK
+SPARSE sparse k=1 call: n=40 mean=1us p50=1 p95=1 max=2
+SPARSE sparse k=1 bind->signal: n=20 mean=13us p50=13 p95=17 max=17 (~13.3 us per range)
+SPARSE sparse k=1 bind->read done: n=20 mean=58us p50=53 p95=129 max=129
+SPARSE sparse k=1 reads: OK
+SPARSE sparse k=64 call: n=40 mean=1us p50=1 p95=1 max=1
+SPARSE sparse k=64 bind->signal: n=20 mean=336us p50=336 p95=339 max=339 (~5.3 us per range)
+SPARSE sparse k=64 bind->read done: n=20 mean=520us p50=520 p95=522 max=522
+SPARSE sparse k=64 reads: OK
+SPARSE sparse k=256 call: n=40 mean=1us p50=1 p95=1 max=2
+SPARSE sparse k=256 bind->signal: n=20 mean=1313us p50=1312 p95=1347 max=1347 (~5.1 us per range)
+SPARSE sparse k=256 bind->read done: n=20 mean=1461us p50=1461 p95=1506 max=1506
+SPARSE sparse k=256 reads: OK
+SPARSE sparse k=512 call: n=40 mean=2us p50=2 p95=2 max=2
+SPARSE sparse k=512 bind->signal: n=20 mean=2602us p50=2603 p95=2611 max=2611 (~5.1 us per range)
+SPARSE sparse k=512 bind->read done: n=20 mean=2793us p50=2790 p95=2875 max=2875
+SPARSE sparse k=512 reads: OK
+SPARSE sparse k=512 contiguous call: n=40 mean=1us p50=1 p95=1 max=1
+SPARSE sparse k=512 bind->signal: n=20 mean=15us p50=15 p95=17 max=17 (~15.4 us per range)
+SPARSE sparse k=512 bind->read done: n=20 mean=157us p50=110 p95=1033 max=1033
+SPARSE sparse k=512 reads: OK
+SPARSE compute k=1 call: n=40 mean=7us p50=7 p95=7 max=14
+SPARSE compute k=1 bind->signal: n=20 mean=8us p50=8 p95=8 max=8 (~8.0 us per range)
+SPARSE compute k=1 bind->read done: n=20 mean=53us p50=53 p95=68 max=68
+SPARSE compute k=1 reads: OK
+SPARSE compute k=64 call: n=40 mean=330us p50=330 p95=335 max=335
+SPARSE compute k=64 bind->signal: n=20 mean=331us p50=331 p95=336 max=336 (~5.2 us per range)
+SPARSE compute k=64 bind->read done: n=20 mean=521us p50=521 p95=523 max=523
+SPARSE compute k=64 reads: OK
+SPARSE compute k=256 call: n=40 mean=1302us p50=1299 p95=1316 max=1356
+SPARSE compute k=256 bind->signal: n=20 mean=1303us p50=1302 p95=1313 max=1313 (~5.1 us per range)
+SPARSE compute k=256 bind->read done: n=20 mean=1455us p50=1450 p95=1513 max=1513
+SPARSE compute k=256 reads: OK
+SPARSE compute k=512 call: n=40 mean=2592us p50=2590 p95=2623 max=2654
+SPARSE compute k=512 bind->signal: n=20 mean=2598us p50=2592 p95=2655 max=2655 (~5.1 us per range)
+SPARSE compute k=512 bind->read done: n=20 mean=2782us p50=2784 p95=2790 max=2790
+SPARSE compute k=512 reads: OK
+SPARSE compute k=512 contiguous call: n=40 mean=30us p50=9 p95=11 max=860
+SPARSE compute k=512 bind->signal: n=20 mean=10us p50=10 p95=11 max=11 (~10.4 us per range)
+SPARSE compute k=512 bind->read done: n=20 mean=157us p50=109 p95=1038 max=1038
+SPARSE compute k=512 reads: OK
+SUMMARY OK
+rc=0
+--- journal
+kernel: limpio
