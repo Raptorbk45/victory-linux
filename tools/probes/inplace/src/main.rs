@@ -1,5 +1,6 @@
 mod cases;
 mod phase2;
+mod s10bc;
 mod s10;
 mod s5;
 mod vk;
@@ -58,7 +59,6 @@ fn main() {
         }
         if mode == "phase2" {
             let ok = phase2::run(&vk);
-            println!("SUMMARY2 S10F={}", if ok { "OK" } else { "FAIL" });
             std::process::exit(if ok { 0 } else { 1 });
         }
         println!(

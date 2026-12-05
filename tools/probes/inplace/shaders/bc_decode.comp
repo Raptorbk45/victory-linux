@@ -1,0 +1,14 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D img;
+layout(std430, binding = 1) writeonly buffer Out { uint o[]; };
+layout(push_constant) uniform P { uint bw; uint bh; uint tw; uint th; uint mip; uint base; } p;
+void main() {
+    uvec2 b = gl_GlobalInvocationID.xy;
+    if (b.x >= p.bw || b.y >= p.bh) return;
+    ivec2 t = ivec2(min(b.x * 4u + 1u, p.tw - 1u), min(b.y * 4u + 1u, p.th - 1u));
+    vec4 c = texelFetch(img, t, int(p.mip));
+    uint r = uint(round(c.r * 31.0)), g = uint(round(c.g * 63.0)), bl = uint(round(c.b * 31.0));
+    uint a = uint(round(c.a * 255.0));
+    o[p.base + b.y * p.bw + b.x] = (a << 16) | (r << 11) | (g << 5) | bl;
+}

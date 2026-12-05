@@ -20,7 +20,10 @@ pub fn run(vk: &Vk) -> bool {
     if let Err(e) = forced(vk, &CASES[4], 16, vk::Format::R32G32B32A32_UINT, FORCE_64KB_D, true) {
         ok = false; println!("MISMATCH S10F c4096 16B throughput: {e}");
     }
-    ok
+    let s10f = ok;
+    let bc = crate::s10bc::run(vk);
+    println!("SUMMARY2 S10F={} S10BC={}", if s10f { "OK" } else { "FAIL" }, if bc { "OK" } else { "FAIL" });
+    s10f && bc
 }
 
 pub fn forced(vk: &Vk, case: &Case, eb: u32, format: vk::Format, flags: vk::ImageCreateFlags, measure: bool) -> Result<u64, String> {

@@ -398,7 +398,7 @@ fn one(vk: &Vk, case: &Case, _s: &Support, measure: bool) -> Result<u64, String>
     }
 }
 
-fn shader(vk: &Vk, bytes: &[u8]) -> Result<vk::ShaderModule, String> {
+pub(crate) fn shader(vk: &Vk, bytes: &[u8]) -> Result<vk::ShaderModule, String> {
     let code = spirv(bytes);
     unsafe {
         vk.device
@@ -407,7 +407,7 @@ fn shader(vk: &Vk, bytes: &[u8]) -> Result<vk::ShaderModule, String> {
     }
 }
 
-fn descriptor_layout(vk: &Vk) -> Result<vk::DescriptorSetLayout, String> {
+pub(crate) fn descriptor_layout(vk: &Vk) -> Result<vk::DescriptorSetLayout, String> {
     unsafe {
         vk.device
             .create_descriptor_set_layout(
@@ -429,7 +429,7 @@ fn descriptor_layout(vk: &Vk) -> Result<vk::DescriptorSetLayout, String> {
     }
 }
 
-fn alias_buffer(vk: &Vk, image: vk::Image, req: vk::MemoryRequirements, size: u64) -> Result<(vk::Buffer, vk::DeviceMemory), String> {
+pub(crate) fn alias_buffer(vk: &Vk, image: vk::Image, req: vk::MemoryRequirements, size: u64) -> Result<(vk::Buffer, vk::DeviceMemory), String> {
     unsafe {
         let info = vk::BufferCreateInfo::default()
             .size(req.size.max(size).max(4))
@@ -460,7 +460,7 @@ fn alias_buffer(vk: &Vk, image: vk::Image, req: vk::MemoryRequirements, size: u6
     }
 }
 
-fn host_buffer(vk: &Vk, size: u64) -> Result<(vk::Buffer, vk::DeviceMemory), String> {
+pub(crate) fn host_buffer(vk: &Vk, size: u64) -> Result<(vk::Buffer, vk::DeviceMemory), String> {
     unsafe { vk.buffer(
         size,
         vk::BufferUsageFlags::TRANSFER_SRC,
@@ -469,7 +469,7 @@ fn host_buffer(vk: &Vk, size: u64) -> Result<(vk::Buffer, vk::DeviceMemory), Str
     ) }
 }
 
-fn host_write(vk: &Vk, buffer: vk::Buffer, memory: vk::DeviceMemory, bytes: &[u8]) {
+pub(crate) fn host_write(vk: &Vk, buffer: vk::Buffer, memory: vk::DeviceMemory, bytes: &[u8]) {
     unsafe {
         let req = vk.device.get_buffer_memory_requirements(buffer);
         let dst = vk
@@ -481,7 +481,7 @@ fn host_write(vk: &Vk, buffer: vk::Buffer, memory: vk::DeviceMemory, bytes: &[u8
     }
 }
 
-fn commands(vk: &Vk) -> Result<(vk::CommandPool, vk::CommandBuffer), String> {
+pub(crate) fn commands(vk: &Vk) -> Result<(vk::CommandPool, vk::CommandBuffer), String> {
     unsafe {
         let pool = vk
             .device
@@ -505,7 +505,7 @@ fn commands(vk: &Vk) -> Result<(vk::CommandPool, vk::CommandBuffer), String> {
     }
 }
 
-fn barrier_image(vk: &Vk, cmd: vk::CommandBuffer, image: vk::Image, base: u32, count: u32) {
+pub(crate) fn barrier_image(vk: &Vk, cmd: vk::CommandBuffer, image: vk::Image, base: u32, count: u32) {
     unsafe {
         vk.device.cmd_pipeline_barrier(
             cmd,
@@ -530,7 +530,7 @@ fn barrier_image(vk: &Vk, cmd: vk::CommandBuffer, image: vk::Image, base: u32, c
     }
 }
 
-fn barrier_memory(vk: &Vk, cmd: vk::CommandBuffer, src: vk::AccessFlags, dst: vk::AccessFlags, a: vk::PipelineStageFlags, b: vk::PipelineStageFlags) {
+pub(crate) fn barrier_memory(vk: &Vk, cmd: vk::CommandBuffer, src: vk::AccessFlags, dst: vk::AccessFlags, a: vk::PipelineStageFlags, b: vk::PipelineStageFlags) {
     unsafe {
         vk.device.cmd_pipeline_barrier(
             cmd,
@@ -544,7 +544,7 @@ fn barrier_memory(vk: &Vk, cmd: vk::CommandBuffer, src: vk::AccessFlags, dst: vk
     }
 }
 
-fn record(vk: &Vk, cmd: vk::CommandBuffer, src: vk::Buffer, dst: vk::Buffer, size: u64) {
+pub(crate) fn record(vk: &Vk, cmd: vk::CommandBuffer, src: vk::Buffer, dst: vk::Buffer, size: u64) {
     unsafe {
         vk.device.cmd_copy_buffer(
             cmd,
@@ -555,7 +555,7 @@ fn record(vk: &Vk, cmd: vk::CommandBuffer, src: vk::Buffer, dst: vk::Buffer, siz
     }
 }
 
-fn submit_wait(vk: &Vk, cmd: vk::CommandBuffer) -> Result<(), String> {
+pub(crate) fn submit_wait(vk: &Vk, cmd: vk::CommandBuffer) -> Result<(), String> {
     unsafe {
         vk.device
             .queue_submit(
