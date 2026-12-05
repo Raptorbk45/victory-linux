@@ -239,6 +239,21 @@ pub(crate) struct Job {
 
 static JOBS: Mutex<Vec<Job>> = Mutex::new(Vec::new());
 static PENDING: AtomicU64 = AtomicU64::new(0);
+/// Ranges told changed, resolved against `LIVE` when the prelude takes jobs.
+static DIRTY: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+
+fn add_dirty(d: &mut Vec<(u64, u64)>, start: u64, end: u64) {
+    match d.last_mut() {
+        Some(last) if last.1 >= start && start >= last.0 => last.1 = last.1.max(end),
+        _ => d.push((start, end)),
+    }
+}
+
+fn coalesce(mut ranges: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+    ranges.sort_unstable();
+    ranges.dedup_by(|n, l| if n.0 <= l.1 { l.1 = l.1.max(n.1); true } else { false });
+    ranges
+}
 /// Pages (4 KiB) and bytes permuted, whole permutations asked, jobs dropped
 /// for memory not shown to the card.
 static DONE: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
@@ -268,32 +283,41 @@ fn enqueue(image: &Arc<Image>, from: u64, bytes: u64) {
         return;
     }
     jobs.push(Job { image: image.clone(), run });
-    PENDING.store(jobs.len() as u64, Relaxed);
 }
 
 /// Told writes or remaps of `[start, end)`: their 4 KiB blocks in live images.
 pub(crate) fn dirty(start: u64, end: u64) {
-    if !any() {
+    if !any() || start >= end {
         return;
     }
-    let hit: Vec<Arc<Image>> = {
-        let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
-        overlapping(&live, start, end).cloned().collect()
-    };
-    for image in hit {
-        let from = start.max(image.start) - image.start;
-        let to = end.min(image.start + image.len) - image.start;
-        enqueue(&image, from, to - from);
+    {
+        let mut d = DIRTY.lock().unwrap_or_else(|e| e.into_inner());
+        add_dirty(&mut d, start, end);
     }
+    PENDING.store(1, Relaxed);
 }
 
 pub(crate) fn take() -> Vec<Job> {
-    if PENDING.load(Relaxed) == 0 {
+    if PENDING.swap(0, Relaxed) == 0 {
         return Vec::new();
     }
-    let mut jobs = JOBS.lock().unwrap_or_else(|e| e.into_inner());
-    PENDING.store(0, Relaxed);
-    std::mem::take(&mut *jobs)
+    let mut ranges = std::mem::take(&mut *DIRTY.lock().unwrap_or_else(|e| e.into_inner()));
+    if !ranges.is_empty() {
+        ranges = coalesce(ranges);
+        let hits: Vec<(Arc<Image>, u64, u64)> = {
+            let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+            ranges
+                .iter()
+                .flat_map(|&(s, e)| overlapping(&live, s, e).map(move |i| (i.clone(), s, e)).collect::<Vec<_>>())
+                .collect()
+        };
+        REPERMUTED.fetch_add(hits.len() as u64, Relaxed);
+        for (i, s, e) in hits {
+            let from = s.max(i.start) - i.start;
+            enqueue(&i, from, e.min(i.start + i.len) - i.start - from);
+        }
+    }
+    std::mem::take(&mut *JOBS.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 /// Records `jobs` on a list's prelude: each image's bytes leave the image for
@@ -443,6 +467,7 @@ pub(crate) fn resource(address: u64, desc: &[u32; 14]) -> Option<ID3D12Resource>
                 })),
             );
             enqueue(&shared, 0, shared.len);
+            PENDING.store(1, Relaxed);
             COUNTS[0].fetch_add(1, Relaxed);
             COUNTS[8].fetch_add(1, Relaxed);
             Some(r)
@@ -695,7 +720,6 @@ pub(crate) fn let_go(start: u64, len: u64, why: Gone) {
         // mapping (an unmapped page shows zeros or the page it had): what
         // changed is permuted again, nothing is let go.
         dirty(start, start.saturating_add(len));
-        REPERMUTED.fetch_add(1, Relaxed);
         return;
     }
     let end = start.saturating_add(len);
@@ -781,6 +805,7 @@ pub(crate) fn tick() {
         DONE[2].fetch_add(1, Relaxed);
         FULL_BYTES.fetch_add(image.len, Relaxed);
         enqueue(&image, 0, image.len);
+        PENDING.store(1, Relaxed);
     }
 }
 
@@ -815,6 +840,7 @@ pub(crate) fn line(frames: f64) {
         full = d[2],
         full_mb = crate::two(FULL_BYTES.swap(0, Relaxed) as f64 / 1e6 / frames),
         repermuted = REPERMUTED.swap(0, Relaxed),
+        hook_ms = crate::two(crate::tex_borrowed::HOOK_NS.swap(0, Relaxed) as f64 / 1e6 / frames),
         dropped_unmapped = d[3],
         host_copied = HOST_COPIED.load(Relaxed),
         skipped_slots = crate::two(SKIPPED.swap(0, Relaxed) as f64 / frames),
@@ -826,7 +852,20 @@ pub(crate) fn line(frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{full_due, grave_ready, over_cap};
+    use super::{add_dirty, coalesce, full_due, grave_ready, over_cap};
+
+    #[test]
+    fn dirty_ranges_merge_without_duplicates() {
+        let mut v = Vec::new();
+        add_dirty(&mut v, 10, 20);
+        add_dirty(&mut v, 15, 30);
+        add_dirty(&mut v, 40, 50);
+        add_dirty(&mut v, 60, 70);
+        add_dirty(&mut v, 45, 55);
+        add_dirty(&mut v, 15, 30);
+        assert_eq!(v, [(10, 30), (40, 50), (60, 70), (45, 55), (15, 30)]);
+        assert_eq!(coalesce(v), [(10, 30), (40, 55), (60, 70)]);
+    }
 
     #[test]
     fn grave_waits_for_external_image_references() {

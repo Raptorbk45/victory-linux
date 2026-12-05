@@ -3,6 +3,7 @@
 //! memory and wrap it for D3D12.
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::OnceLock;
 
 use victory_formats::in_place::Shape;
@@ -186,11 +187,26 @@ pub(crate) fn refs(r: &ID3D12Resource) -> u32 {
     }
 }
 
+/// Nanoseconds spent in the hooks, for `stats: tex_permute` (`hook_ms`).
+pub(crate) static HOOK_NS: AtomicU64 = AtomicU64::new(0);
+
+fn timed(f: impl FnOnce()) {
+    if crate::queuestats::level() == 0 {
+        f();
+        return;
+    }
+    let began = crate::clock::Instant::now();
+    f();
+    HOOK_NS.fetch_add(began.elapsed().as_nanos() as u64, Relaxed);
+}
+
 /// Memory written by the card or freed by the title: both kinds let go of
 /// what lies over it.
 pub(crate) fn let_go(start: u64, len: u64, why: crate::tex_in_place::Gone) {
-    crate::tex_in_place::let_go(start, len, why);
-    crate::tex_permute::let_go(start, len, why);
+    timed(|| {
+        crate::tex_in_place::let_go(start, len, why);
+        crate::tex_permute::let_go(start, len, why);
+    });
 }
 
 /// Whether any texture of either kind is alive.
@@ -206,17 +222,18 @@ pub(crate) fn known(address: u64, desc: &[u32; 14]) -> bool {
 /// Title memory shows other pages: images over the mirror already show
 /// them (counted), permuted ones are permuted again. Nothing is let go.
 pub(crate) fn remapped(start: u64, len: u64) {
-    crate::tex_in_place::kept(start, len);
-    crate::tex_permute::dirty(start, start.saturating_add(len));
+    timed(|| crate::tex_in_place::kept(start, len));
 }
 
 /// Told writes and remaps of title memory: counted for both, and the
 /// permuted images' pages there made due.
 pub(crate) fn told(start: u64, end: u64) {
-    if crate::queuestats::level() != 0 {
-        crate::tex_in_place::covered(start, end);
-    }
-    crate::tex_permute::dirty(start, end);
+    timed(|| {
+        if crate::queuestats::level() != 0 {
+            crate::tex_in_place::covered(start, end);
+        }
+        crate::tex_permute::dirty(start, end);
+    });
 }
 
 /// Idle images of both kinds let go of (`resource::let_go_idle`).
