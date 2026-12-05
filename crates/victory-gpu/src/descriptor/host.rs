@@ -504,6 +504,25 @@ fn neutral_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Res
 
 static FLIPS: Mutex<Vec<Flip>> = Mutex::new(Vec::new());
 
+thread_local! {
+    /// The placed texture (address, description) whose permuted image was
+    /// not ready for the slot this thread made last ([`in_place_srv`]).
+    static HELD: std::cell::Cell<Option<Held>> = const { std::cell::Cell::new(None) };
+}
+
+/// Slots (heap, index) showing the neutral texture until the permuted
+/// image of their placed texture is ready ([`HostHeap::texture_slots_permuted`]).
+static PERMUTE_WAIT: std::sync::LazyLock<Mutex<std::collections::HashMap<(usize, u32), Held>>> =
+    std::sync::LazyLock::new(Default::default);
+
+type Held = (u64, [u32; 14]);
+
+/// Of `waiting`, the slots to make again now: those whose image is not
+/// waiting any more (ready, or let go of: making the slot says which).
+fn permute_due<K: Copy>(waiting: &[(K, bool)]) -> Vec<K> {
+    waiting.iter().filter(|(_, waits)| !waits).map(|(k, _)| *k).collect()
+}
+
 /// Makes the slots whose new texture's upload has run
 /// ([`HostHeap::texture_slots_flip`]); on any thread. Not if the heap is at
 /// something else: the next texture pass does.
@@ -2671,6 +2690,49 @@ impl HostHeap {
         remade
     }
 
+    /// Makes again, from the view each is made from, the slots given the
+    /// neutral texture while their permuted image was not ready (the lists
+    /// sent before it was may read them by index): those whose image is
+    /// ready now, or gone. Returns how many it made.
+    pub(crate) fn texture_slots_permuted(&self) -> usize {
+        if self.sampler {
+            return 0;
+        }
+        let own = std::ptr::from_ref(self) as usize;
+        let due: Vec<u32> = {
+            let mut wait = PERMUTE_WAIT.lock().unwrap_or_else(|e| e.into_inner());
+            if wait.is_empty() {
+                return 0;
+            }
+            let mine: Vec<((usize, u32), bool)> = wait
+                .iter()
+                .filter(|((heap, _), _)| *heap == own)
+                .map(|(&k, &(address, desc))| (k, crate::tex_permute::waits(address, &desc)))
+                .collect();
+            let due = permute_due(&mine);
+            for k in &due {
+                wait.remove(k);
+            }
+            due.into_iter().map(|(_, index)| index).collect()
+        };
+        let mut remade = 0;
+        for slot in due {
+            let _made = self.made.lock(slot);
+            let Some(key) = self.made.get(slot).filter(|&key| key != 0) else {
+                continue;
+            };
+            let Some(view) = view_at(key as u32, (key >> 32) as u32) else {
+                continue;
+            };
+            if let Some(kept) = make_descriptor(&view, self.at(slot), None, true) {
+                self.put(slot);
+                self.keep(slot, kept);
+                remade += 1;
+            }
+        }
+        remade
+    }
+
     /// The memory of the texture title slot `index` views is not mapped
     /// (any more): a host slot made from it becomes null again, so that
     /// the host copy can be let go (`crate::resource::let_go_idle`; a slot
@@ -3548,6 +3610,12 @@ impl HostHeap {
     /// `index`.
     fn put(&self, index: u32) {
         self.copy_to(index, 0);
+        if let Some(texture) = HELD.take() {
+            PERMUTE_WAIT
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert((std::ptr::from_ref(self) as usize, index), texture);
+        }
     }
 
     /// The raw twin this thread made last goes to that of slot `index`.
@@ -4918,6 +4986,7 @@ fn make_descriptor(
     twin: Option<D3D12_CPU_DESCRIPTOR_HANDLE>,
     shared: bool,
 ) -> Option<Kept> {
+    HELD.set(None);
     let host = host()?;
     let device = &host.device;
     match view {
@@ -5472,10 +5541,14 @@ fn in_place_srv(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<Kept> {
     if resource[0] == 1 {
         return None;
     }
+    HELD.set(None);
     let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
-    let (texture, permute) = match crate::tex_in_place::resource(address, resource) {
-        Some(t) => (t, false),
-        None => (crate::tex_permute::resource(address, resource)?, true),
+    let (texture, permute, ready) = match crate::tex_in_place::resource(address, resource) {
+        Some(t) => (t, false, true),
+        None => {
+            let (t, ready) = crate::tex_permute::shown(address, resource)?;
+            (t, true, ready)
+        }
     };
     let words: &[u32; 10] = desc[..10].try_into().ok()?;
     // The title's view as it wrote it: its first level and level clamp
@@ -5490,6 +5563,15 @@ fn in_place_srv(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<Kept> {
             crate::tex_in_place::give_up(address, resource);
         }
         return None;
+    }
+    if !ready {
+        // Lists sent before its heap was mapped, or before its first
+        // permutation ran, may read this slot: the neutral texture until
+        // then, and the slot is made again when it is ready
+        // ([`HostHeap::texture_slots_permuted`]).
+        crate::tex_permute::held_back();
+        HELD.set(Some((address, *resource)));
+        return Some(neutral_for(view, at));
     }
     // SAFETY: a live texture and a slot of our heap.
     unsafe { host()?.device.CreateShaderResourceView(&texture, Some(&d), at) };
@@ -6747,5 +6829,12 @@ mod tests {
         let mut v = [0u32; 16];
         v[10] = 0x1000_0000;
         assert!(!in_place(&View::Placed(false, d, v)));
+    }
+
+    #[test]
+    fn held_back_slots_are_made_again_only_when_their_image_stops_waiting() {
+        let waiting = [((1usize, 7u32), true), ((1, 8), false), ((2, 7), false)];
+        assert_eq!(permute_due(&waiting), vec![(1, 8), (2, 7)]);
+        assert!(permute_due::<u32>(&[]).is_empty());
     }
 }

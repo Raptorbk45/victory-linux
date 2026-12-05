@@ -10,6 +10,9 @@
 //! frames for writes nothing tells. Title memory is read through the
 //! unified-memory mirror (`um::gpu_at`), which is never unmapped: with
 //! `RADV_VUM_AUDIT=1` or `VICTORY_LAZY_HIDDEN` this stays off.
+//! A slot shows an image only once it is ready ([`Image::ready`]): a list
+//! sent before its heap was mapped reads slots by index, and read the heap
+//! through page table entries not written yet (a page fault, device lost).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::c_void;
@@ -130,6 +133,8 @@ static SHOWN: AtomicU64 = AtomicU64::new(0);
 static SHOWN_BYTES: AtomicU64 = AtomicU64::new(0);
 /// Live images not ready yet ([`Image::ready`]).
 static WAITING: AtomicU64 = AtomicU64::new(0);
+/// Slots given the neutral texture because their image was not ready.
+static HELD_BACK: AtomicU64 = AtomicU64::new(0);
 /// capped, refused, live, unseen (mode-5 bytes still detiled).
 static MISSED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
@@ -471,6 +476,26 @@ pub(crate) fn give_up(address: u64, desc: &[u32; 14]) {
 /// The permuted texture for a placed texture, made on first ask.
 pub(crate) fn resource(address: u64, desc: &[u32; 14]) -> Option<ID3D12Resource> {
     image_for(address, desc).map(|i| i.image().clone())
+}
+
+/// [`resource`], and whether a slot may show it now ([`Image::ready`]).
+pub(crate) fn shown(address: u64, desc: &[u32; 14]) -> Option<(ID3D12Resource, bool)> {
+    image_for(address, desc).map(|i| (i.image().clone(), i.ready()))
+}
+
+/// A slot was given the neutral texture in place of a permuted one not ready.
+pub(crate) fn held_back() {
+    HELD_BACK.fetch_add(1, Relaxed);
+}
+
+/// Whether the permuted texture of this placed texture exists and is not
+/// ready yet (made by nothing here).
+pub(crate) fn waits(address: u64, desc: &[u32; 14]) -> bool {
+    MADE.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(&key(address, desc)))
+        .is_some_and(|made| matches!(made, Made::Texture(e) if !e.shared.ready()))
 }
 
 fn image_for(address: u64, desc: &[u32; 14]) -> Option<Arc<Image>> {
@@ -1077,6 +1102,7 @@ pub(crate) fn line(frames: f64) {
         shown = SHOWN.load(Relaxed),
         shown_mb = SHOWN_BYTES.load(Relaxed) >> 20,
         waiting = WAITING.load(Relaxed),
+        held_back = HELD_BACK.swap(0, Relaxed),
         missed_capped_mb = crate::two(MISSED[0].swap(0, Relaxed) as f64 / 1e6 / frames),
         missed_refused_mb = crate::two(MISSED[1].swap(0, Relaxed) as f64 / 1e6 / frames),
         missed_live_mb = crate::two(MISSED[2].swap(0, Relaxed) as f64 / 1e6 / frames),

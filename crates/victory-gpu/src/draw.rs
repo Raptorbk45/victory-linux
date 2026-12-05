@@ -4049,6 +4049,7 @@ impl State {
         // levels since the last pass are made again from it; those whose new
         // view's upload has run are made from that.
         host.texture_views_remade();
+        host.texture_slots_permuted();
         host.texture_slots_flip();
         let wanted = if baking {
             Vec::new()
