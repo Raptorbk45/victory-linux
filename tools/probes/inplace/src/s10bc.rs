@@ -4,6 +4,19 @@ use crate::vk::{FORCE_64KB_D, Vk, spirv};
 use ash::vk;
 use victory_formats::texture::{Dimension, Layout, Swizzle, Texture, TextureDesc};
 
+const DECODE_PUSH: u32 = 32;
+
+const C8: Case = Case { id: "c8", w: 8, h: 8, ew: 2, eh: 2, mips: 2 };
+
+fn decode_push(l: &Layout, case: &Case, bases: &[u32], out_size: u64, mip: usize) -> [u32; 8] {
+    let mm = &l.mips[mip];
+    let limit = (out_size / 4) as u32;
+    assert!(u64::from(bases[mip]) + u64::from(mm.width) * u64::from(mm.height) <= u64::from(limit),
+        "decode output for mip {mip} would pass the end of the buffer");
+    [mm.width, mm.height, (case.w >> mip).max(1), (case.h >> mip).max(1), mip as u32, bases[mip], limit,
+        l.mips.len() as u32]
+}
+
 struct Bc {
     name: &'static str,
     format: u32,
@@ -81,7 +94,8 @@ fn solid(case: &Case, l: &Layout, bc: &Bc) -> (Vec<Vec<u8>>, Vec<u8>, Vec<Vec<u3
                     bytes[at + 10..at + 12].copy_from_slice(&c.to_le_bytes());
                     bytes[at + 12..at + 16].fill(0);
                 }
-                exp.push((u32::from(a) << 16) | u32::from(c));
+                let alpha = if bc.eb == 8 { 0xFF } else { u32::from(a) };
+                exp.push((alpha << 16) | u32::from(c));
             }
         }
         linear.push(bytes);
@@ -252,7 +266,7 @@ fn decode(vk: &Vk, case: &Case, bc: &Bc, l: &Layout) -> Result<(), String> {
     let mut out_size = 0u64;
     let mut bases = Vec::new();
     for m in &l.mips { bases.push((out_size / 4) as u32); out_size += u64::from(m.width) * u64::from(m.height) * 4; }
-    let m = make(vk, case, bc, &tiled, out_size, include_bytes!(concat!(env!("OUT_DIR"), "/s10_fetch.spv")), 20)?;
+    let m = make(vk, case, bc, &tiled, out_size, include_bytes!(concat!(env!("OUT_DIR"), "/bc_decode.spv")), DECODE_PUSH)?;
     unsafe {
         let view = vk.device.create_image_view(&vk::ImageViewCreateInfo::default()
             .image(m.image).view_type(vk::ImageViewType::TYPE_2D).format(bc.vk)
@@ -274,11 +288,9 @@ fn decode(vk: &Vk, case: &Case, bc: &Bc, l: &Layout) -> Result<(), String> {
         vk.device.cmd_bind_pipeline(m.cmd, vk::PipelineBindPoint::COMPUTE, m.pipe);
         vk.device.cmd_bind_descriptor_sets(m.cmd, vk::PipelineBindPoint::COMPUTE, m.pipe_layout, 0, &[m.set], &[]);
         for (mip, mm) in l.mips.iter().enumerate() {
-            let tw = (case.w >> mip).max(1);
-            let th = (case.h >> mip).max(1);
-            let pc = [mm.width, mm.height, tw, th, mip as u32, bases[mip]];
+            let pc = decode_push(l, case, &bases, out_size, mip);
             vk.device.cmd_push_constants(m.cmd, m.pipe_layout, vk::ShaderStageFlags::COMPUTE, 0,
-                std::slice::from_raw_parts(pc.as_ptr().cast(), 24));
+                std::slice::from_raw_parts(pc.as_ptr().cast(), DECODE_PUSH as usize));
             vk.device.cmd_dispatch(m.cmd, (mm.width + 7) / 8, (mm.height + 7) / 8, 1);
             barrier_memory(vk, m.cmd, vk::AccessFlags::SHADER_WRITE, vk::AccessFlags::SHADER_READ,
                 vk::PipelineStageFlags::COMPUTE_SHADER, vk::PipelineStageFlags::COMPUTE_SHADER);
@@ -338,7 +350,7 @@ fn control(vk: &Vk, case: &Case, bc: &Bc, l: &Layout) -> Result<(), String> {
         let bar = vk::ImageMemoryBarrier::default()
             .old_layout(vk::ImageLayout::UNDEFINED).new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
             .src_access_mask(vk::AccessFlags::empty()).dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)
-            .image(image).subresource_range(vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).base_mip_level(0).level_count(l.mips.len() as u32));
+            .image(image).subresource_range(vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).base_mip_level(0).level_count(l.mips.len() as u32).base_array_layer(0).layer_count(1));
         vk.device.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::TOP_OF_PIPE, vk::PipelineStageFlags::TRANSFER, vk::DependencyFlags::empty(), &[], &[], &[bar]);
         let mut offset = 0u64;
         let mut copies = Vec::new();
@@ -353,14 +365,14 @@ fn control(vk: &Vk, case: &Case, bc: &Bc, l: &Layout) -> Result<(), String> {
         let bar = vk::ImageMemoryBarrier::default()
             .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL).new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
             .src_access_mask(vk::AccessFlags::TRANSFER_WRITE).dst_access_mask(vk::AccessFlags::SHADER_READ)
-            .image(image).subresource_range(vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).base_mip_level(0).level_count(l.mips.len() as u32));
+            .image(image).subresource_range(vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).base_mip_level(0).level_count(l.mips.len() as u32).base_array_layer(0).layer_count(1));
         vk.device.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::COMPUTE_SHADER, vk::DependencyFlags::empty(), &[], &[], &[bar]);
         vk.device.end_command_buffer(cmd).map_err(|e| format!("{e}"))?;
         submit_wait(vk, cmd)?;
         // Same decode pipeline and comparison as the forced image.
         let set_layout = descriptor_layout(vk)?;
         let pipe_layout = vk.device.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&[set_layout])
-            .push_constant_ranges(&[vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::COMPUTE).offset(0).size(24)]), None).map_err(|e| format!("{e}"))?;
+            .push_constant_ranges(&[vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::COMPUTE).offset(0).size(DECODE_PUSH)]), None).map_err(|e| format!("{e}"))?;
         let module = shader(vk, include_bytes!(concat!(env!("OUT_DIR"), "/bc_decode.spv")))?;
         let pipe = vk.device.create_compute_pipelines(vk::PipelineCache::null(), &[vk::ComputePipelineCreateInfo::default()
             .stage(vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::COMPUTE).module(module).name(c"main")).layout(pipe_layout)], None)
@@ -370,7 +382,7 @@ fn control(vk: &Vk, case: &Case, bc: &Bc, l: &Layout) -> Result<(), String> {
             vk::DescriptorPoolSize::default().ty(vk::DescriptorType::STORAGE_BUFFER).descriptor_count(1)]), None).map_err(|e| format!("{e}"))?;
         let set = vk.device.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(desc_pool).set_layouts(&[set_layout])).map_err(|e| format!("{e}"))?[0];
         let view = vk.device.create_image_view(&vk::ImageViewCreateInfo::default().image(image).view_type(vk::ImageViewType::TYPE_2D).format(bc.vk)
-            .subresource_range(vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).base_mip_level(0).level_count(l.mips.len() as u32)), None).map_err(|e| format!("{e}"))?;
+            .subresource_range(vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).base_mip_level(0).level_count(l.mips.len() as u32).base_array_layer(0).layer_count(1)), None).map_err(|e| format!("{e}"))?;
         let sampler = vk.device.create_sampler(&vk::SamplerCreateInfo::default().mag_filter(vk::Filter::NEAREST).min_filter(vk::Filter::NEAREST), None).map_err(|e| format!("{e}"))?;
         let ii = [vk::DescriptorImageInfo::default().image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL).image_view(view).sampler(sampler)];
         let bi = [vk::DescriptorBufferInfo::default().buffer(out).range(vk::WHOLE_SIZE)];
@@ -381,9 +393,8 @@ fn control(vk: &Vk, case: &Case, bc: &Bc, l: &Layout) -> Result<(), String> {
         vk.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipe);
         vk.device.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::COMPUTE, pipe_layout, 0, &[set], &[]);
         for (mip, m) in l.mips.iter().enumerate() {
-            let tw = (case.w >> mip).max(1); let th = (case.h >> mip).max(1);
-            let pc = [m.width, m.height, tw, th, mip as u32, bases[mip]];
-            vk.device.cmd_push_constants(cmd, pipe_layout, vk::ShaderStageFlags::COMPUTE, 0, std::slice::from_raw_parts(pc.as_ptr().cast(), 24));
+            let pc = decode_push(l, case, &bases, out_size, mip);
+            vk.device.cmd_push_constants(cmd, pipe_layout, vk::ShaderStageFlags::COMPUTE, 0, std::slice::from_raw_parts(pc.as_ptr().cast(), DECODE_PUSH as usize));
             vk.device.cmd_dispatch(cmd, (m.width + 7) / 8, (m.height + 7) / 8, 1);
             barrier_memory(vk, cmd, vk::AccessFlags::SHADER_WRITE, vk::AccessFlags::SHADER_READ, vk::PipelineStageFlags::COMPUTE_SHADER, vk::PipelineStageFlags::COMPUTE_SHADER);
         }
@@ -412,9 +423,20 @@ fn control(vk: &Vk, case: &Case, bc: &Bc, l: &Layout) -> Result<(), String> {
 
 pub fn run(vk: &Vk) -> bool {
     let mut ok = true;
-    for case in &CASES {
+    let only = std::env::var("INPLACE_BC_ONLY").unwrap_or_default();
+    let want = std::env::var("INPLACE_BC_CASE").unwrap_or_default();
+    let cases: Vec<Case> = std::iter::once(C8).chain(CASES).filter(|c| want.is_empty() || c.id == want).collect();
+    for case in &cases {
         for bc in &BCS {
             let l = match layout(case, bc) { Ok(l) => l, Err(e) => { println!("S10BC {e}"); ok = false; continue; } };
+            if only == "control" {
+                match control(vk, case, bc, &l) {
+                    Ok(()) if bc.name != "BC7" => println!("S10BC control {:<10} {}: OK", case.id, bc.name),
+                    Ok(()) => {}
+                    Err(e) => { ok = false; println!("S10BC CONTROL FAIL {e}"); }
+                }
+                continue;
+            }
             match bytes(vk, case, bc, &l) {
                 Ok(()) => println!("S10BC bytes {:<10} {}: OK", case.id, bc.name),
                 Err(e) => { ok = false; println!("{e}"); }

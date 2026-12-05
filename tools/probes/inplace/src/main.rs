@@ -48,6 +48,20 @@ fn main() {
                 std::process::exit(2);
             }
         };
+        if std::env::var_os("INPLACE_SELFTEST_VVL").is_some() {
+            vk.selftest_vvl();
+        }
+        if mode == "bc" {
+            match vk::phase2_guard() {
+                Ok(g) => println!("GUARD OK {g}"),
+                Err(e) => {
+                    println!("GUARD FAIL {e}");
+                    std::process::exit(4);
+                }
+            }
+            let ok = s10bc::run(&vk);
+            std::process::exit(if ok { 0 } else { 1 });
+        }
         let (mut s10ok, mut s5ok) = (true, true);
         if mode == "all" || mode == "s10" {
             let (ok, tp) = s10::run(&vk);

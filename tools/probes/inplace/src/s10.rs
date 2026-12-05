@@ -524,7 +524,9 @@ pub(crate) fn barrier_image(vk: &Vk, cmd: vk::CommandBuffer, image: vk::Image, b
                     vk::ImageSubresourceRange::default()
                         .aspect_mask(vk::ImageAspectFlags::COLOR)
                         .base_mip_level(base)
-                        .level_count(count),
+                        .level_count(count)
+                        .base_array_layer(0)
+                        .layer_count(1),
                 )],
         );
     }

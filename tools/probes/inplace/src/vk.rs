@@ -12,6 +12,113 @@ pub struct Vk {
     pub timestamp_period: f32,
     pub drm: ash::ext::image_drm_format_modifier::Device,
     pub name: String,
+    pub debug_loader: Option<ash::ext::debug_utils::Instance>,
+    pub messenger: Option<vk::DebugUtilsMessengerEXT>,
+}
+
+// Validation errors we expect by design: the two custom RADV image-create bits
+// and querying the layout of an OPTIMAL image. Every other ERROR aborts.
+const EXPECTED_VUID: [&str; 2] = [
+    "VUID-VkImageCreateInfo-flags-parameter",
+    "VUID-vkGetImageSubresourceLayout-image-07790",
+];
+
+unsafe extern "system" fn debug_callback(
+    severity: vk::DebugUtilsMessageSeverityFlagsEXT,
+    _types: vk::DebugUtilsMessageTypeFlagsEXT,
+    data: *const vk::DebugUtilsMessengerCallbackDataEXT<'_>,
+    _user: *mut std::ffi::c_void,
+) -> vk::Bool32 {
+    if !severity.contains(vk::DebugUtilsMessageSeverityFlagsEXT::ERROR) {
+        return vk::FALSE;
+    }
+    let id = if data.is_null() {
+        "<null>".to_string()
+    } else {
+        let d = unsafe { &*data };
+        if d.p_message_id_name.is_null() {
+            "<null>".to_string()
+        } else {
+            unsafe { CStr::from_ptr(d.p_message_id_name) }
+                .to_string_lossy()
+                .into_owned()
+        }
+    };
+    if EXPECTED_VUID.iter().any(|v| *v == id) {
+        eprintln!("VVL-EXPECTED [{id}]");
+        return vk::FALSE;
+    }
+    let message = if data.is_null() {
+        String::new()
+    } else {
+        let d = unsafe { &*data };
+        if d.p_message.is_null() {
+            String::new()
+        } else {
+            unsafe { CStr::from_ptr(d.p_message) }
+                .to_string_lossy()
+                .into_owned()
+        }
+    };
+    eprintln!("VVL-ABORT [{id}] {message}");
+    std::process::abort();
+}
+
+impl Vk {
+    pub unsafe fn selftest_vvl(&self) -> ! {
+        unsafe {
+            let info = vk::ImageCreateInfo::default()
+                .image_type(vk::ImageType::TYPE_2D)
+                .format(vk::Format::R8G8B8A8_UNORM)
+                .extent(vk::Extent3D { width: 4, height: 4, depth: 1 })
+                .mip_levels(1)
+                .array_layers(1)
+                .samples(vk::SampleCountFlags::TYPE_1)
+                .tiling(vk::ImageTiling::OPTIMAL)
+                .usage(vk::ImageUsageFlags::SAMPLED)
+                .sharing_mode(vk::SharingMode::EXCLUSIVE)
+                .initial_layout(vk::ImageLayout::UNDEFINED);
+            let image = self
+                .device
+                .create_image(&info, None)
+                .expect("selftest image");
+            let req = self.device.get_image_memory_requirements(image);
+            let ty = self
+                .memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL)
+                .expect("selftest memory type");
+            let mem = self
+                .device
+                .allocate_memory(
+                    &vk::MemoryAllocateInfo::default()
+                        .allocation_size(req.size)
+                        .memory_type_index(ty),
+                    None,
+                )
+                .expect("selftest memory");
+            self.device
+                .bind_image_memory(image, mem, 0)
+                .expect("selftest bind");
+            // layerCount 0 is invalid for TYPE_2D: the messenger must abort
+            // before anything is submitted.
+            let _ = self.device.create_image_view(
+                &vk::ImageViewCreateInfo::default()
+                    .image(image)
+                    .view_type(vk::ImageViewType::TYPE_2D)
+                    .format(vk::Format::R8G8B8A8_UNORM)
+                    .subresource_range(
+                        vk::ImageSubresourceRange::default()
+                            .aspect_mask(vk::ImageAspectFlags::COLOR)
+                            .base_mip_level(0)
+                            .level_count(1)
+                            .base_array_layer(0)
+                            .layer_count(0),
+                    ),
+                None,
+            );
+        }
+        println!("SELFTEST VVL FAIL: the invalid view did not trigger an abort");
+        std::process::exit(3);
+    }
 }
 
 pub const MOD_GFX11_64K_D: u64 = 0x0200_0000_0000_0A04;
@@ -24,10 +131,49 @@ impl Vk {
         let app = vk::ApplicationInfo::default()
             .application_name(c"inplace-probes")
             .api_version(vk::make_api_version(0, 1, 3, 0));
-        let inst = vk::InstanceCreateInfo::default().application_info(&app);
+        let available = entry
+            .enumerate_instance_extension_properties(None)
+            .unwrap_or_default();
+        let has_debug = available.iter().any(|e| {
+            CStr::from_ptr(e.extension_name.as_ptr()) == ash::ext::debug_utils::NAME
+        });
+        let mut inst_ext: Vec<*const std::os::raw::c_char> = Vec::new();
+        if has_debug {
+            inst_ext.push(ash::ext::debug_utils::NAME.as_ptr());
+        }
+        let mut dbg_create = vk::DebugUtilsMessengerCreateInfoEXT::default()
+            .message_severity(
+                vk::DebugUtilsMessageSeverityFlagsEXT::ERROR
+                    | vk::DebugUtilsMessageSeverityFlagsEXT::WARNING,
+            )
+            .message_type(
+                vk::DebugUtilsMessageTypeFlagsEXT::GENERAL
+                    | vk::DebugUtilsMessageTypeFlagsEXT::VALIDATION
+                    | vk::DebugUtilsMessageTypeFlagsEXT::PERFORMANCE,
+            )
+            .pfn_user_callback(Some(debug_callback));
+        let mut inst = vk::InstanceCreateInfo::default().application_info(&app);
+        if has_debug {
+            inst = inst
+                .enabled_extension_names(&inst_ext)
+                .push_next(&mut dbg_create);
+        }
         let instance = entry
             .create_instance(&inst, None)
             .map_err(|e| format!("instance: {e}"))?;
+        let (debug_loader, messenger) = if has_debug {
+            let loader = ash::ext::debug_utils::Instance::new(&entry, &instance);
+            let m = loader
+                .create_debug_utils_messenger(&dbg_create, None)
+                .map_err(|e| format!("debug messenger: {e}"))?;
+            (Some(loader), Some(m))
+        } else {
+            (None, None)
+        };
+        println!(
+            "VVL messenger: {}",
+            if messenger.is_some() { "on (ERROR aborts)" } else { "unavailable" }
+        );
         let phys = instance
             .enumerate_physical_devices()
             .map_err(|e| format!("devices: {e}"))?;
@@ -98,6 +244,8 @@ impl Vk {
             timestamp_period: props.limits.timestamp_period,
             drm,
             name,
+            debug_loader,
+            messenger,
         })
     }
 
