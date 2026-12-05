@@ -985,6 +985,14 @@ static HOST_WRITTEN: Mutex<Option<std::collections::HashSet<usize>>> = Mutex::ne
 
 /// A host copy or resolve writes `resource`.
 pub(crate) fn host_written(resource: This) {
+    if crate::tex_in_place::any()
+        && let Some((at, desc)) = crate::resource::texture_memory(resource)
+    {
+        // SAFETY: 56 bytes in the description's layout.
+        let words = unsafe { std::ptr::from_ref(&desc).cast::<[u32; 14]>().read_unaligned() };
+        let bytes = crate::resource::placed_bytes(&words).unwrap_or(0);
+        crate::tex_in_place::let_go(at as u64, bytes, crate::tex_in_place::Gone::Copy);
+    }
     let new = {
         let mut set = HOST_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
         set.get_or_insert_with(Default::default)
@@ -1033,6 +1041,13 @@ pub(crate) fn host_written(resource: This) {
 /// format).
 static HOST_WRITTEN_AT: Mutex<std::collections::BTreeMap<u64, (u64, u32, u32, u32, u32, usize)>> =
     Mutex::new(std::collections::BTreeMap::new());
+
+/// Whether a host copy or resolve wrote title memory overlapping `[at, at + len)`.
+pub(crate) fn host_written_over(at: u64, len: u64) -> bool {
+    let end = at.saturating_add(len);
+    let map = HOST_WRITTEN_AT.lock().unwrap_or_else(|e| e.into_inner());
+    map.range(..end).next_back().is_some_and(|(&s, d)| s + d.0 > at)
+}
 
 /// A texture the title placed at `address` (description words `desc`) was
 /// made: says so once if it lies in the memory of a texture the host
@@ -2853,7 +2868,7 @@ mod prelude_upload_tests {
 
 #[cfg(test)]
 mod gpu_written_tests {
-    use super::{GpuWritten, low_bits, part_sent};
+    use super::{host_written_over, GpuWritten, low_bits, part_sent, HOST_WRITTEN_AT};
     use std::sync::atomic::Ordering::Relaxed;
     use windows::Win32::Graphics::Direct3D12::*;
 
@@ -2964,6 +2979,22 @@ mod gpu_written_tests {
         assert!(part_sent(3, 1 << 3, 1 << 40));
         assert!(!part_sent(3, 1 << 4, 0));
         assert!(part_sent(64, 0, u64::MAX));
+    }
+
+    #[test]
+    fn host_written_over_sees_the_ranges() {
+        HOST_WRITTEN_AT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(0x1000, (0x1000, 0, 0, 0, 0, 0));
+        assert!(host_written_over(0x1800, 0x10));
+        assert!(!host_written_over(0x2000, 0x10));
+        assert!(host_written_over(0x0, 0x1001));
+        assert!(!host_written_over(0x0, 0x1000));
+        HOST_WRITTEN_AT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 }
 

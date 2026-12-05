@@ -1542,6 +1542,16 @@ fn sweep_members() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<
 static TARGETS_AT: std::sync::Mutex<std::collections::BTreeMap<u64, usize>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
+/// Whether a render target, depth or unordered-access texture lies over `[at, at + len)`.
+#[cfg(windows)]
+pub(crate) fn target_over(at: u64, len: u64) -> bool {
+    let end = at.saturating_add(len);
+    let targets = TARGETS_AT.lock().unwrap_or_else(|e| e.into_inner());
+    targets.range(..end).next_back().is_some_and(|(&s, &other)| {
+        footprint(&resource(other as This).desc).is_some_and(|f| s + f.size > at)
+    })
+}
+
 /// For `this`, a texture made for a view the title placed in memory
 /// ([`texture_at`]): the title texture the host writes that lies in the same
 /// memory, if there is one of the same size, levels and layers with texels of
@@ -3104,6 +3114,9 @@ pub(crate) fn in_existing_heap(
     let (this, first) = match v {
         View::Placed(false, d, v) if d[0] != BUFFER => {
             let address = u64::from(v[10]) | u64::from(v[11]) << 32;
+            if crate::tex_in_place::known(address, &d) {
+                return None;
+            }
             placed = texture_at(address, &d)?;
             (placed.this(), first_mip(&v))
         }
@@ -3382,6 +3395,11 @@ fn hand_out_resource(
             crate::texback::replaced(resource.data() as usize);
         }
         if !fills(&desc) {
+            crate::tex_in_place::let_go(
+                resource.data() as u64,
+                footprint(&desc).map_or(0, |f| f.size),
+                crate::tex_in_place::Gone::Target,
+            );
             TARGETS_AT
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -3894,6 +3912,13 @@ pub(crate) fn texture_held(resource: This) -> Option<(u32, crate::texture::Diges
 /// description `desc` (as words), made on first use.
 #[cfg(windows)]
 pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<Placed> {
+    if crate::tex_in_place::known(address, desc) {
+        crate::tex_in_place::IN_PLACE_COPIED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 16 {
+            tracing::warn!(target: "victory_gpu::tex_in_place", address = format_args!("{address:#x}"), "host copy asked for an in-place texture");
+        }
+    }
     // Words 1 and 13 of the description are the filler of its layout
     // (after the dimension, and at the end): the title leaves there what
     // its stack held, and two views of one texture that differed only in

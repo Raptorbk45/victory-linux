@@ -85,7 +85,6 @@ struct Vk {
 }
 
 /// Why a texture was let go of after it was made (`stats: tex_in_place`).
-#[allow(dead_code)]
 #[derive(Clone, Copy)]
 pub(crate) enum Gone {
     /// A copy or resolve of the title wrote its memory (`texture::host_written`).
@@ -129,7 +128,6 @@ static GONE: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 /// Host copies asked for in-place textures (must stay 0), slots kept out of
 /// the texture queue, bytes of told writes and remaps inside live textures,
 /// released (I-1c).
-#[allow(dead_code)]
 pub(crate) static IN_PLACE_COPIED: AtomicU64 = AtomicU64::new(0);
 static SKIPPED: AtomicU64 = AtomicU64::new(0);
 static COVERED: AtomicU64 = AtomicU64::new(0);
@@ -171,7 +169,6 @@ fn key(address: u64, desc: &[u32; 14]) -> (u64, [u32; 14]) {
 }
 
 /// Whether an in-place texture exists for this placed texture already.
-#[allow(dead_code)]
 pub(crate) fn known(address: u64, desc: &[u32; 14]) -> bool {
     on() && in_place::candidate(desc)
         && MADE
@@ -220,6 +217,12 @@ pub(crate) fn resource(address: u64, desc: &[u32; 14]) -> Option<ID3D12Resource>
         _ => {}
     }
     if COUNTS[8].load(Relaxed) >= most() {
+        COUNTS[7].fetch_add(1, Relaxed);
+        return None;
+    }
+    let len = crate::resource::placed_bytes(desc).unwrap_or(0);
+    if crate::texture::host_written_over(address, len) || crate::resource::target_over(address, len) {
+        map.insert(k, Made::Refused);
         COUNTS[7].fetch_add(1, Relaxed);
         return None;
     }
@@ -513,7 +516,6 @@ pub(crate) fn let_go(start: u64, len: u64, why: Gone) {
 }
 
 /// Whether any texture is in place (cheap test for hooks on hot paths).
-#[allow(dead_code)]
 pub(crate) fn any() -> bool {
     COUNTS[8].load(Relaxed) != 0
 }
