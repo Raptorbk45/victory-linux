@@ -1,0 +1,36 @@
+DEVICE AMD Radeon RX 7700 XT (RADV NAVI32) | radv Mesa 26.3.1 (git-fec8830e9c) | timestampPeriod=10
+GUARD OK /mnt/fast/victorylinux/.scratch/mesa-inplace-inst/lib/libvulkan_radeon.so
+SIZE  S10 c64        8B driver=65536 console=65536 equal
+LAYOUT S10 c64       offset=0 size=65536 rowPitch=1024
+S10F  c64        8B 64KB_D: OK (341 elements, 5 mips)
+SIZE  S10 c64        8B driver=65536 console=65536 equal
+LAYOUT S10 c64       offset=0 size=65536 rowPitch=1024
+S10F  c64        16B 64KB_D: OK (341 elements, 5 mips)
+SIZE  S10 c256       8B driver=65536 console=65536 equal
+LAYOUT S10 c256      offset=0 size=65536 rowPitch=1024
+S10F  c256       8B 64KB_D: OK (5461 elements, 7 mips)
+SIZE  S10 c256       8B driver=131072 console=131072 equal
+LAYOUT S10 c256      offset=0 size=131072 rowPitch=1024
+S10F  c256       16B 64KB_D: OK (5461 elements, 7 mips)
+SIZE  S10 c1024x512  8B driver=393216 console=393216 equal
+LAYOUT S10 c1024x512 offset=0 size=393216 rowPitch=2048
+S10F  c1024x512  8B 64KB_D: OK (43691 elements, 9 mips)
+SIZE  S10 c1024x512  8B driver=786432 console=786432 equal
+LAYOUT S10 c1024x512 offset=0 size=786432 rowPitch=4096
+S10F  c1024x512  16B 64KB_D: OK (43691 elements, 9 mips)
+SIZE  S10 c1000x600  8B driver=589824 console=589824 equal
+LAYOUT S10 c1000x600 offset=0 size=589824 rowPitch=2048
+S10F  c1000x600  8B 64KB_D: OK (49897 elements, 8 mips)
+SIZE  S10 c1000x600  8B driver=1179648 console=1179648 equal
+LAYOUT S10 c1000x600 offset=0 size=1179648 rowPitch=4096
+S10F  c1000x600  16B 64KB_D: OK (49897 elements, 8 mips)
+SIZE  S10 c4096      8B driver=11206656 console=11206656 equal
+LAYOUT S10 c4096     offset=0 size=11206656 rowPitch=8192
+S10F  c4096      8B 64KB_D: OK (1398101 elements, 11 mips)
+SIZE  S10 c4096      8B driver=22413312 console=22413312 equal
+LAYOUT S10 c4096     offset=0 size=22413312 rowPitch=16384
+S10F  c4096      16B 64KB_D: OK (1398101 elements, 11 mips)
+SIZE  S10 c4096      8B driver=22413312 console=22413312 equal
+LAYOUT S10 c4096     offset=0 size=22413312 rowPitch=16384
+THROUGHPUT S10F c4096 16B read+write: 13.18 GB/s (1.698 ms per pass, 21.3 MiB)
+SUMMARY2 S10F=OK

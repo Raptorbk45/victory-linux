@@ -15,6 +15,8 @@ pub struct Vk {
 }
 
 pub const MOD_GFX11_64K_D: u64 = 0x0200_0000_0000_0A04;
+pub const FORCE_4KB_D: vk::ImageCreateFlags = vk::ImageCreateFlags::from_raw(0x2000_0000);
+pub const FORCE_64KB_D: vk::ImageCreateFlags = vk::ImageCreateFlags::from_raw(0x4000_0000);
 
 impl Vk {
     pub unsafe fn new() -> Result<Vk, String> {
@@ -64,16 +66,21 @@ impl Vk {
         let family = instance
             .get_physical_device_queue_family_properties(physical)
             .iter()
-            .position(|q| q.queue_flags.contains(vk::QueueFlags::COMPUTE))
-            .ok_or("no compute queue")? as u32;
+            .position(|q| q.queue_flags.contains(vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE | vk::QueueFlags::SPARSE_BINDING))
+            .ok_or("no graphics/compute/sparse queue")? as u32;
         let prio = [1.0f32];
         let qinfo = [vk::DeviceQueueCreateInfo::default()
             .queue_family_index(family)
             .queue_priorities(&prio)];
         let names = [ash::ext::image_drm_format_modifier::NAME.as_ptr()];
+        let mut feat12 = vk::PhysicalDeviceVulkan12Features::default()
+            .buffer_device_address(true);
+        let mut feats = vk::PhysicalDeviceFeatures::default().sparse_binding(true);
         let dinfo = vk::DeviceCreateInfo::default()
             .queue_create_infos(&qinfo)
-            .enabled_extension_names(&names);
+            .enabled_extension_names(&names)
+            .enabled_features(&feats)
+            .push_next(&mut feat12);
         let device = instance
             .create_device(physical, &dinfo, None)
             .map_err(|e| format!("device: {e}"))?;
@@ -139,4 +146,25 @@ impl Vk {
 
 pub fn spirv(bytes: &[u8]) -> Vec<u32> {
     ash::util::read_spv(&mut std::io::Cursor::new(bytes)).expect("spirv")
+}
+
+pub fn phase2_guard() -> Result<String, String> {
+    let maps = std::fs::read_to_string("/proc/self/maps")
+        .map_err(|e| format!("cannot read /proc/self/maps: {e}"))?;
+    let mut first = None;
+    for line in maps.lines() {
+        if !line.contains("libvulkan_radeon.so") {
+            continue;
+        }
+        if let Some(path) = line.split_whitespace().find(|p| p.contains("libvulkan_radeon.so")) {
+            if path.contains("/.scratch/mesa-inplace-inst/") {
+                return Ok(path.to_string());
+            }
+            first.get_or_insert_with(|| path.to_string());
+        }
+    }
+    Err(format!(
+        "phase2 needs mesa-inplace-inst (loaded: {})",
+        first.unwrap_or_else(|| "none".into())
+    ))
 }

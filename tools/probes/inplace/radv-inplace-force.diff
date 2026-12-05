@@ -1,0 +1,64 @@
+diff --git a/src/amd/vulkan/radv_image.c b/src/amd/vulkan/radv_image.c
+index 91eaeec..18fd255 100644
+--- a/src/amd/vulkan/radv_image.c
++++ b/src/amd/vulkan/radv_image.c
+@@ -10,6 +10,7 @@
+  */
+ 
+ #include "radv_image.h"
++#include "radv_um.h"
+ #include "tools/radv_debug.h"
+ #include "tools/radv_rmv.h"
+ #include "util/u_atomic.h"
+@@ -1118,6 +1119,26 @@ radv_image_init_first_mip_pipe_misaligned(const struct radv_device *device, stru
+    }
+ }
+ 
++static void
++radv_um_force_swizzle(const struct radv_physical_device *pdev, const struct radv_image *image,
++                      struct radeon_surf *surf)
++{
++   const VkImageCreateFlags force =
++      image->vk.create_flags & (VK_IMAGE_CREATE_FORCE_4KB_2D_BIT_RADV | VK_IMAGE_CREATE_FORCE_64KB_2D_BIT_RADV);
++   const bool large = force & VK_IMAGE_CREATE_FORCE_64KB_2D_BIT_RADV;
++
++   if (!force || pdev->info.gfx_level < GFX10_3 || image->vk.image_type != VK_IMAGE_TYPE_2D ||
++       image->vk.samples != VK_SAMPLE_COUNT_1_BIT)
++      return;
++
++   surf->flags |= RADEON_SURF_FORCE_SWIZZLE_MODE | RADEON_SURF_DISABLE_DCC | RADEON_SURF_NO_HTILE |
++                  RADEON_SURF_NO_FMASK | RADEON_SURF_SHAREABLE;
++   if (pdev->info.gfx_level >= GFX12)
++      surf->u.gfx9.swizzle_mode = large ? RADV_UM_ADDR3_64KB_2D : RADV_UM_ADDR3_4KB_2D;
++   else
++      surf->u.gfx9.swizzle_mode = large ? RADV_UM_SW_64KB_D : RADV_UM_SW_4KB_D;
++}
++
+ VkResult
+ radv_image_create_layout(struct radv_device *device, struct radv_image_create_info create_info,
+                          const struct VkImageDrmFormatModifierExplicitCreateInfoEXT *mod_info,
+@@ -1190,6 +1211,8 @@ radv_image_create_layout(struct radv_device *device, struct radv_image_create_in
+          image->planes[plane].surface.u.gfx9.swizzle_mode = image->planes[0].surface.u.gfx9.swizzle_mode;
+       }
+ 
++      radv_um_force_swizzle(pdev, image, &image->planes[plane].surface);
++
+       radv_surface_init(pdev, &info, &image->planes[plane].surface);
+ 
+       if (plane == 0) {
+diff --git a/src/amd/vulkan/radv_um.h b/src/amd/vulkan/radv_um.h
+index ec14814..58d3c99 100644
+--- a/src/amd/vulkan/radv_um.h
++++ b/src/amd/vulkan/radv_um.h
+@@ -26,4 +26,11 @@ typedef struct VkMemoryAliasInfoRADV {
+    uint32_t protection;
+ } VkMemoryAliasInfoRADV;
+ 
++#define VK_IMAGE_CREATE_FORCE_4KB_2D_BIT_RADV 0x20000000u
++#define VK_IMAGE_CREATE_FORCE_64KB_2D_BIT_RADV 0x40000000u
++#define RADV_UM_SW_4KB_D 6
++#define RADV_UM_SW_64KB_D 10
++#define RADV_UM_ADDR3_4KB_2D 2
++#define RADV_UM_ADDR3_64KB_2D 3
++
+ #endif
