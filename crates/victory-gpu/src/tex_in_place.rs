@@ -121,8 +121,9 @@ enum Made {
 static MADE: Mutex<Option<HashMap<(u64, [u32; 14]), Made>>> = Mutex::new(None);
 /// Live in-place textures by start: end (for [`covered`] and [`let_go`]).
 static LIVE: Mutex<BTreeMap<u64, u64>> = Mutex::new(BTreeMap::new());
-/// made, later, refused (size, align, type, view, cap, other), live.
-static COUNTS: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+/// made, later, refused (size, align, type, view), given up (view), over cap,
+/// refused (writer), live.
+static COUNTS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
 /// Let go, by [`Gone`].
 static GONE: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 /// Host copies asked for in-place textures (must stay 0), slots kept out of
@@ -160,7 +161,11 @@ fn families() -> u32 {
 fn most() -> u64 {
     static M: OnceLock<u64> = OnceLock::new();
     *M.get_or_init(|| {
-        std::env::var("VICTORY_TEX_IN_PLACE_MAX").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(u64::MAX)
+        std::env::var("VICTORY_TEX_IN_PLACE_MAX")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|&n| n != 0)
+            .unwrap_or(u64::MAX)
     })
 }
 
@@ -216,14 +221,14 @@ pub(crate) fn resource(address: u64, desc: &[u32; 14]) -> Option<ID3D12Resource>
         Some(Made::Later(at)) if *at == frame => return None,
         _ => {}
     }
-    if COUNTS[8].load(Relaxed) >= most() {
+    if COUNTS[9].load(Relaxed) >= most() {
         COUNTS[7].fetch_add(1, Relaxed);
         return None;
     }
     let len = crate::resource::placed_bytes(desc).unwrap_or(0);
     if crate::texture::host_written_over(address, len) || crate::resource::target_over(address, len) {
         map.insert(k, Made::Refused);
-        COUNTS[7].fetch_add(1, Relaxed);
+        COUNTS[8].fetch_add(1, Relaxed);
         return None;
     }
     match make(address, &k.1) {
@@ -233,7 +238,7 @@ pub(crate) fn resource(address: u64, desc: &[u32; 14]) -> Option<ID3D12Resource>
             e.used.store(frame, Relaxed);
             map.insert(k, Made::Texture(Box::new(e)));
             COUNTS[0].fetch_add(1, Relaxed);
-            COUNTS[8].fetch_add(1, Relaxed);
+            COUNTS[9].fetch_add(1, Relaxed);
             Some(r)
         }
         Err(No::Later) => {
@@ -453,7 +458,7 @@ fn make(address: u64, desc: &[u32; 14]) -> Result<Entry, No> {
 
 fn unlive(e: &Entry) {
     LIVE.lock().unwrap_or_else(|e| e.into_inner()).remove(&e.start);
-    COUNTS[8].fetch_sub(1, Relaxed);
+    COUNTS[9].fetch_sub(1, Relaxed);
 }
 
 /// Dropped on the thread that finishes submissions once none begun before
@@ -557,7 +562,7 @@ pub(crate) fn let_go(start: u64, len: u64, why: Gone) {
 
 /// Whether any texture is in place (cheap test for hooks on hot paths).
 pub(crate) fn any() -> bool {
-    COUNTS[8].load(Relaxed) != 0
+    COUNTS[9].load(Relaxed) != 0
 }
 
 /// `stats: tex_in_place`: bytes of `[start, end)` inside live textures.
@@ -584,7 +589,7 @@ pub(crate) fn line(frames: f64) {
     if !on() || crate::queuestats::level() == 0 {
         return;
     }
-    let c: Vec<u64> = COUNTS[..8].iter().map(|a| a.swap(0, Relaxed)).collect();
+    let c: Vec<u64> = COUNTS[..9].iter().map(|a| a.swap(0, Relaxed)).collect();
     let g: Vec<u64> = GONE.iter().map(|a| a.swap(0, Relaxed)).collect();
     tracing::info!(
         target: "stats",
@@ -596,7 +601,8 @@ pub(crate) fn line(frames: f64) {
         refused_view = c[5],
         given_up_view = c[6],
         over_cap = c[7],
-        live = COUNTS[8].load(Relaxed),
+        refused_writer = c[8],
+        live = COUNTS[9].load(Relaxed),
         gone_copy = g[0],
         gone_target = g[1],
         gone_uav = g[2],
