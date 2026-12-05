@@ -83,6 +83,7 @@ static GONE: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 pub(crate) static HOST_COPIED: AtomicU64 = AtomicU64::new(0);
 static SKIPPED: AtomicU64 = AtomicU64::new(0);
 static RELEASED: AtomicU64 = AtomicU64::new(0);
+static REPERMUTED: AtomicU64 = AtomicU64::new(0);
 /// Card memory held by live images.
 static BYTES: AtomicU64 = AtomicU64::new(0);
 
@@ -650,6 +651,14 @@ pub(crate) fn let_go_idle() {
 /// freed by the title: permuted textures over it are let go of.
 pub(crate) fn let_go(start: u64, len: u64, why: Gone) {
     if !on() || len == 0 {
+        return;
+    }
+    if matches!(why, Gone::Freed | Gone::Landed) {
+        // Title memory is read through the mirror, which follows the title's
+        // mapping (an unmapped page shows zeros or the page it had): what
+        // changed is permuted again, nothing is let go.
+        dirty(start, start.saturating_add(len));
+        REPERMUTED.fetch_add(1, Relaxed);
         return;
     }
     let end = start.saturating_add(len);
