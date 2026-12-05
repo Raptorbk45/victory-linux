@@ -356,6 +356,11 @@ pub(crate) fn let_go_idle() {
     }
 }
 
+fn changed_overlap(start: u64, end: u64, at: u64, len: u64) -> Option<(u64, u64)> {
+    let (from, to) = (at.max(start), at.saturating_add(len).min(end));
+    (from < to).then_some((from, to))
+}
+
 /// Memory `[start, start + len)` is (or will be) written by the card or
 /// freed by the title: in-place textures over it are let go of (the host
 /// copy serves them from their next view), and its slots are made due.
@@ -389,8 +394,14 @@ pub(crate) fn let_go(start: u64, len: u64, why: Gone) {
         GONE[why as usize].fetch_add(1, Relaxed);
         let (s, l) = (e.start, e.len);
         retire(e);
-        if !matches!(why, Gone::Landed) {
-            crate::descriptor::host::remapped_by(s as usize, l as usize, crate::texture::work::Origin::Gpu);
+        if !matches!(why, Gone::Landed)
+            && let Some((from, to)) = changed_overlap(start, end, s, l)
+        {
+            crate::descriptor::host::remapped_by(
+                from as usize,
+                (to - from) as usize,
+                crate::texture::work::Origin::Unguard,
+            );
         }
     }
 }
@@ -460,4 +471,19 @@ pub(crate) fn line(frames: f64) {
         released = RELEASED.swap(0, Relaxed),
         "tex_in_place"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::changed_overlap;
+
+    #[test]
+    fn let_go_expires_only_the_changed_range() {
+        assert_eq!(changed_overlap(100, 200, 150, 300), Some((150, 200)));
+        assert_eq!(changed_overlap(100, 200, 0, 50), None);
+        assert_eq!(changed_overlap(100, 200, 0, 100), None);
+        assert_eq!(changed_overlap(100, 200, 100, 100), Some((100, 200)));
+        assert_eq!(changed_overlap(100, 200, 180, 100), Some((180, 200)));
+        assert_eq!(changed_overlap(100, 200, 120, 10), Some((120, 130)));
+    }
 }
