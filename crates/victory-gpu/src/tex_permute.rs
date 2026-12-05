@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use victory_formats::in_place::{self, Permuted};
@@ -37,12 +37,28 @@ pub(crate) struct Image {
     pub(crate) element_log2: u32,
     serial: u64,
     dead: AtomicBool,
+    /// Submissions begun when the heap was made: one begun before may have
+    /// been sent before the heap was mapped.
+    made_after: u64,
+    /// Submissions begun when its first whole permutation was recorded (0: not yet).
+    permuted_in: AtomicU64,
 }
 
 impl Image {
     fn image(&self) -> &ID3D12Resource {
         self.image.as_ref().expect("permuted image")
     }
+
+    /// Whether a slot may show it: every submission begun before its heap
+    /// was made has run (no list sent before it was mapped reads it), and so
+    /// has its first whole permutation.
+    fn ready(&self) -> bool {
+        ready_at(self.made_after, self.permuted_in.load(Acquire), crate::host::submissions().1)
+    }
+}
+
+fn ready_at(made_after: u64, permuted_in: u64, finished: u64) -> bool {
+    permuted_in != 0 && finished >= permuted_in.max(made_after)
 }
 
 impl Drop for Image {
@@ -109,8 +125,11 @@ static CAPPED: AtomicU64 = AtomicU64::new(0);
 static CAPPED_BYTES: AtomicU64 = AtomicU64::new(0);
 static EVICTED: AtomicU64 = AtomicU64::new(0);
 static SUPERSEDED: AtomicU64 = AtomicU64::new(0);
+/// Live images a slot (or a list) holds and that are ready to be shown.
 static SHOWN: AtomicU64 = AtomicU64::new(0);
 static SHOWN_BYTES: AtomicU64 = AtomicU64::new(0);
+/// Live images not ready yet ([`Image::ready`]).
+static WAITING: AtomicU64 = AtomicU64::new(0);
 /// capped, refused, live, unseen (mode-5 bytes still detiled).
 static MISSED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
@@ -354,12 +373,24 @@ pub(crate) fn record(host: &crate::host::HostList, list: &ID3D12GraphicsCommandL
             Some(va) => Some((j, va)),
             None => {
                 DONE[3].fetch_add(1, Relaxed);
+                // Not shown before its first whole permutation: asked again.
+                if j.image.permuted_in.load(Acquire) == 0 {
+                    enqueue(&j.image, u64::from(j.run.from), u64::from(j.run.bytes));
+                    PENDING.store(1, Relaxed);
+                }
                 None
             }
         })
         .collect();
     if ready.is_empty() {
         return;
+    }
+    // This list's submission has begun: shown once that many have run.
+    let begun = crate::host::submissions().0;
+    for (j, _) in &ready {
+        if whole(&j.run, j.image.len) {
+            let _ = j.image.permuted_in.compare_exchange(0, begun.max(1), Release, Relaxed);
+        }
     }
     let alias = |before: &ID3D12Resource, after: &ID3D12Resource| D3D12_RESOURCE_BARRIER {
         Type: D3D12_RESOURCE_BARRIER_TYPE_ALIASING,
@@ -401,6 +432,10 @@ pub(crate) fn record(host: &crate::host::HostList, list: &ID3D12GraphicsCommandL
     }
 }
 
+fn whole(run: &Run, len: u64) -> bool {
+    run.from == 0 && u64::from(run.bytes) >= len
+}
+
 fn key(address: u64, desc: &[u32; 14]) -> (u64, [u32; 14]) {
     in_place::key(address, desc)
 }
@@ -435,6 +470,10 @@ pub(crate) fn give_up(address: u64, desc: &[u32; 14]) {
 
 /// The permuted texture for a placed texture, made on first ask.
 pub(crate) fn resource(address: u64, desc: &[u32; 14]) -> Option<ID3D12Resource> {
+    image_for(address, desc).map(|i| i.image().clone())
+}
+
+fn image_for(address: u64, desc: &[u32; 14]) -> Option<Arc<Image>> {
     if !on() || address == 0 || !in_place::permute_candidate(desc) {
         return None;
     }
@@ -451,7 +490,7 @@ pub(crate) fn resource(address: u64, desc: &[u32; 14]) -> Option<ID3D12Resource>
     match map.get(&k) {
         Some(Made::Texture(e)) => {
             e.used.store(frame, Relaxed);
-            return Some(e.shared.image().clone());
+            return Some(e.shared.clone());
         }
         Some(Made::Refused) => return None,
         Some(Made::Capped(at)) if capped_waits(*at, ROOM.load(Relaxed)) => return None,
@@ -482,7 +521,7 @@ pub(crate) fn resource(address: u64, desc: &[u32; 14]) -> Option<ID3D12Resource>
     }
     match make(address, &k.1) {
         Ok(shared) => {
-            let r = shared.image().clone();
+            let r = shared.clone();
             LIVE.lock().unwrap_or_else(|e| e.into_inner()).insert((shared.start, shared.serial), shared.clone());
             LONGEST.fetch_max(shared.len, Relaxed);
             BYTES.fetch_add(shared.len, Relaxed);
@@ -520,14 +559,18 @@ fn capped_waits(at: u64, room: u64) -> bool {
     at == room
 }
 
-fn evictable(refs: u32, strong: usize) -> bool {
-    refs == 1 && strong == 2
+/// No slot, list or job holds it, and it is not waiting to be shown
+/// (let go then, the slot waiting for it would make another).
+fn evictable(refs: u32, strong: usize, ready: bool) -> bool {
+    refs == 1 && strong == 2 && ready
 }
 
-fn evict_order(mut items: Vec<((u64, [u32; 14]), u64, u32, usize)>) -> Vec<(u64, [u32; 14])> {
-    items.retain(|&(_, _, refs, strong)| evictable(refs, strong));
-    items.sort_unstable_by_key(|&(_, used, _, _)| used);
-    items.into_iter().map(|(k, _, _, _)| k).collect()
+type Candidate = ((u64, [u32; 14]), u64, u32, usize, bool);
+
+fn evict_order(mut items: Vec<Candidate>) -> Vec<(u64, [u32; 14])> {
+    items.retain(|&(_, _, refs, strong, ready)| evictable(refs, strong, ready));
+    items.sort_unstable_by_key(|&(_, used, _, _, _)| used);
+    items.into_iter().map(|(k, _, _, _, _)| k).collect()
 }
 
 /// Lets go of the least recently used images no slot, list or job holds
@@ -548,6 +591,7 @@ fn make_room(map: &mut HashMap<(u64, [u32; 14]), Made>, len: u64) -> bool {
                 e.used.load(Relaxed),
                 b::refs(e.shared.image()),
                 Arc::strong_count(&e.shared),
+                e.shared.ready(),
             )),
             _ => None,
         })
@@ -626,6 +670,7 @@ fn make(address: u64, desc: &[u32; 14]) -> Result<Arc<Image>, No> {
         return Err(No::Later);
     }
     let host = crate::host::host().ok_or(No::Never(Why::Heap))?;
+    pass().ok_or(No::Never(Why::View))?;
     let bytes = size.next_multiple_of(65536);
     let desc_heap = D3D12_HEAP_DESC {
         SizeInBytes: bytes,
@@ -639,6 +684,8 @@ fn make(address: u64, desc: &[u32; 14]) -> Result<Arc<Image>, No> {
         return refuse(address, "no card heap for a permuted texture", Why::Heap);
     }
     let heap = heap.ok_or(No::Never(Why::Heap))?;
+    // (After the heap's memory is mapped.)
+    let made_after = crate::host::submissions().0;
     let bdesc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
         Width: bytes,
@@ -750,6 +797,8 @@ fn make(address: u64, desc: &[u32; 14]) -> Result<Arc<Image>, No> {
         element_log2,
         serial: SERIAL.fetch_add(1, Relaxed),
         dead: AtomicBool::new(false),
+        made_after,
+        permuted_in: AtomicU64::new(0),
     }))
 }
 
@@ -940,14 +989,18 @@ pub(crate) fn tick() {
         let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
         let mut shown = 0u64;
         let mut bytes = 0u64;
+        let mut waiting = 0u64;
         for i in live.values() {
-            if b::refs(i.image()) > 1 {
+            if !i.ready() {
+                waiting += 1;
+            } else if b::refs(i.image()) > 1 {
                 shown += 1;
                 bytes += i.len;
             }
         }
         SHOWN.store(shown, Relaxed);
         SHOWN_BYTES.store(bytes, Relaxed);
+        WAITING.store(waiting, Relaxed);
     }
     let every = full_every();
     if every == 0 || !any() {
@@ -1023,6 +1076,7 @@ pub(crate) fn line(frames: f64) {
         superseded = SUPERSEDED.swap(0, Relaxed),
         shown = SHOWN.load(Relaxed),
         shown_mb = SHOWN_BYTES.load(Relaxed) >> 20,
+        waiting = WAITING.load(Relaxed),
         missed_capped_mb = crate::two(MISSED[0].swap(0, Relaxed) as f64 / 1e6 / frames),
         missed_refused_mb = crate::two(MISSED[1].swap(0, Relaxed) as f64 / 1e6 / frames),
         missed_live_mb = crate::two(MISSED[2].swap(0, Relaxed) as f64 / 1e6 / frames),
@@ -1039,7 +1093,10 @@ pub(crate) fn line(frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{add_dirty, capped_waits, coalesce, evict_order, full_due, grave_ready, missed_kind, over_cap};
+    use super::{
+        Run, add_dirty, capped_waits, coalesce, evict_order, full_due, grave_ready, missed_kind, over_cap, ready_at,
+        whole,
+    };
 
     #[test]
     fn capped_keys_retry_after_room_is_freed() {
@@ -1051,12 +1108,30 @@ mod tests {
     fn evict_order_never_takes_a_shown_texture() {
         let k = |n: u64| (n, [0u32; 14]);
         let order = evict_order(vec![
-            (k(1), 30, 1, 2),
-            (k(2), 10, 1, 2),
-            (k(3), 20, 1, 3),
-            (k(4), 0, 2, 2),
+            (k(1), 30, 1, 2, true),
+            (k(2), 10, 1, 2, true),
+            (k(3), 20, 1, 3, true),
+            (k(4), 0, 2, 2, true),
+            (k(5), 5, 1, 2, false),
         ]);
-        assert_eq!(order, vec![k(2), k(1)]);
+        assert_eq!(order, vec![k(2), k(1)], "nor one waiting to be shown");
+    }
+
+    #[test]
+    fn shown_only_after_its_heap_and_first_permutation_have_run() {
+        assert!(!ready_at(10, 0, 100), "never permuted");
+        assert!(!ready_at(10, 12, 11), "its permutation has not run");
+        assert!(ready_at(10, 12, 12));
+        assert!(!ready_at(20, 12, 15), "lists begun before the heap may still run");
+        assert!(ready_at(20, 12, 20));
+    }
+
+    #[test]
+    fn only_a_whole_run_counts_as_the_first_permutation() {
+        let run = |from, bytes| Run { from, bytes, element_log2: 3, limit: 0 };
+        assert!(whole(&run(0, 8192), 8192));
+        assert!(!whole(&run(0, 4096), 8192));
+        assert!(!whole(&run(4096, 8192), 8192));
     }
 
     #[test]
