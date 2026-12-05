@@ -113,6 +113,8 @@ mod tex_borrowed;
 #[cfg(windows)]
 mod tex_in_place;
 #[cfg(windows)]
+mod tex_permute;
+#[cfg(windows)]
 mod texlate;
 #[cfg(windows)]
 #[cfg(windows)]

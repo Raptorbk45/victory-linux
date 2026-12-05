@@ -1,0 +1,447 @@
+//! Title textures the console keeps in `SW_4KB_S` (mode 5, and the
+//! library's pick of a 2D texture), served by a `SW_4KB_D` image of ours in
+//! card memory that a compute pass fills from title memory, permuting each
+//! 256-byte micro-block (`victory_formats::in_place::s_to_d_slot`; the two
+//! modes differ only inside it). The image and a buffer share one heap; the
+//! pass writes the buffer and the slots show the image (`VICTORY_TEX_PERMUTE=1`).
+//! Only the 4 KiB blocks told written or remapped are permuted again
+//! (`texture_writes`, `remapped_by`), on the prelude of the next list sent;
+//! every texture is permuted whole every `VICTORY_TEX_PERMUTE_FULL_EVERY`
+//! frames for writes nothing tells. Title memory is read through the
+//! unified-memory mirror (`um::gpu_at`), which is never unmapped: with
+//! `RADV_VUM_AUDIT=1` or `VICTORY_LAZY_HIDDEN` this stays off.
+#![allow(dead_code)]
+
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use victory_formats::in_place::{self, Permuted};
+use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::core::Interface;
+
+use crate::tex_borrowed::{self as b, Owned};
+use crate::tex_in_place::Gone;
+
+/// The image, the buffer over the same bytes, and their heap.
+pub(crate) struct Image {
+    pub(crate) image: ID3D12Resource,
+    pub(crate) buffer: ID3D12Resource,
+    _heap: ID3D12Heap,
+    vk_image: u64,
+    pub(crate) start: u64,
+    pub(crate) len: u64,
+    pub(crate) element_log2: u32,
+}
+
+struct Entry {
+    shared: Arc<Image>,
+    used: AtomicU64,
+    /// Frame the last whole permutation was asked for.
+    whole: AtomicU64,
+}
+
+enum Made {
+    Texture(Box<Entry>),
+    Refused,
+    Later(u64),
+}
+
+static MADE: Mutex<Option<HashMap<(u64, [u32; 14]), Made>>> = Mutex::new(None);
+static LIVE: Mutex<BTreeMap<u64, Arc<Image>>> = Mutex::new(BTreeMap::new());
+/// made, later, refused (size, type, view, writer, heap), over cap, live.
+static COUNTS: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+static GONE: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+/// Host copies asked for permuted textures (must stay 0).
+pub(crate) static HOST_COPIED: AtomicU64 = AtomicU64::new(0);
+static SKIPPED: AtomicU64 = AtomicU64::new(0);
+static RELEASED: AtomicU64 = AtomicU64::new(0);
+/// Card memory held by live images.
+static BYTES: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        if !crate::switch::on("VICTORY_TEX_PERMUTE") {
+            return false;
+        }
+        if std::env::var("RADV_VUM_AUDIT").is_ok_and(|v| v == "1") {
+            tracing::warn!(target: "victory_gpu::tex_permute", "permuted textures: off (RADV_VUM_AUDIT=1 unmaps title memory the pass would read)");
+            return false;
+        }
+        if crate::um::lazy::hidden_until_wanted() {
+            tracing::warn!(target: "victory_gpu::tex_permute", "permuted textures: off (VICTORY_LAZY_HIDDEN leaves texture pages as zeros to the card)");
+            return false;
+        }
+        tracing::info!(target: "victory_gpu::tex_permute", "permuted textures: on");
+        true
+    })
+}
+
+fn families() -> u32 {
+    static F: OnceLock<u32> = OnceLock::new();
+    *F.get_or_init(|| in_place::families(std::env::var("VICTORY_TEX_PERMUTE_FORMATS").ok().as_deref()))
+}
+
+fn most() -> u64 {
+    static M: OnceLock<u64> = OnceLock::new();
+    *M.get_or_init(|| {
+        std::env::var("VICTORY_TEX_PERMUTE_MAX")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|&n| n != 0)
+            .unwrap_or(u64::MAX)
+    })
+}
+
+/// Frames between whole permutations of a live texture (0: never).
+pub(crate) fn full_every() -> u64 {
+    static F: OnceLock<u64> = OnceLock::new();
+    *F.get_or_init(|| {
+        std::env::var("VICTORY_TEX_PERMUTE_FULL_EVERY").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(240)
+    })
+}
+
+fn key(address: u64, desc: &[u32; 14]) -> (u64, [u32; 14]) {
+    in_place::key(address, desc)
+}
+
+/// Whether a permuted texture exists for this placed texture already.
+pub(crate) fn known(address: u64, desc: &[u32; 14]) -> bool {
+    on() && in_place::permute_candidate(desc)
+        && MADE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|m| m.get(&key(address, desc)))
+            .is_some_and(|made| matches!(made, Made::Texture(_)))
+}
+
+/// The permuted texture cannot serve a view (another format family, or its
+/// typeless format): from now on its host copy does.
+pub(crate) fn give_up(address: u64, desc: &[u32; 14]) {
+    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(map) = made.as_mut()
+        && let Some(Made::Texture(e)) = map.insert(key(address, desc), Made::Refused)
+    {
+        unlive(&e.shared);
+        retire(*e);
+    }
+}
+
+/// The permuted texture for a placed texture, made on first ask.
+pub(crate) fn resource(address: u64, desc: &[u32; 14]) -> Option<ID3D12Resource> {
+    if !on() || address == 0 || !in_place::permute_candidate(desc) {
+        return None;
+    }
+    if in_place::family(desc[8]).is_none_or(|f| f & families() == 0) {
+        return None;
+    }
+    if crate::texture::has_copy_origin(address, desc) {
+        return None;
+    }
+    let k = key(address, desc);
+    let frame = crate::frame::current();
+    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    let map = made.get_or_insert_with(HashMap::new);
+    match map.get(&k) {
+        Some(Made::Texture(e)) => {
+            e.used.store(frame, Relaxed);
+            return Some(e.shared.image.clone());
+        }
+        Some(Made::Refused) => return None,
+        Some(Made::Later(at)) if *at == frame => return None,
+        _ => {}
+    }
+    if COUNTS[8].load(Relaxed) >= most() {
+        COUNTS[7].fetch_add(1, Relaxed);
+        return None;
+    }
+    let len = crate::resource::placed_bytes(desc).unwrap_or(0);
+    if crate::texture::host_written_over(address, len) || crate::resource::target_over(address, len) {
+        map.insert(k, Made::Refused);
+        COUNTS[5].fetch_add(1, Relaxed);
+        return None;
+    }
+    match make(address, &k.1) {
+        Ok(shared) => {
+            let r = shared.image.clone();
+            LIVE.lock().unwrap_or_else(|e| e.into_inner()).insert(shared.start, shared.clone());
+            BYTES.fetch_add(shared.len, Relaxed);
+            map.insert(
+                k,
+                Made::Texture(Box::new(Entry {
+                    shared: shared.clone(),
+                    used: AtomicU64::new(frame),
+                    whole: AtomicU64::new(frame),
+                })),
+            );
+            enqueue(&shared, 0, shared.len);
+            COUNTS[0].fetch_add(1, Relaxed);
+            COUNTS[8].fetch_add(1, Relaxed);
+            Some(r)
+        }
+        Err(No::Later) => {
+            map.insert(k, Made::Later(frame));
+            COUNTS[1].fetch_add(1, Relaxed);
+            None
+        }
+        Err(No::Never(why)) => {
+            map.insert(k, Made::Refused);
+            COUNTS[2 + why as usize].fetch_add(1, Relaxed);
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Why {
+    Size = 0,
+    Type = 1,
+    View = 2,
+    Writer = 3,
+    Heap = 4,
+}
+
+enum No {
+    Never(Why),
+    Later,
+}
+
+fn refuse(address: u64, why: &str, kind: Why) -> Result<Arc<Image>, No> {
+    static SAID: AtomicU64 = AtomicU64::new(0);
+    if SAID.fetch_add(1, Relaxed) < 32 {
+        tracing::warn!(target: "victory_gpu::tex_permute", address = format_args!("{address:#x}"), why, "texture not permuted");
+    }
+    Err(No::Never(kind))
+}
+
+fn make(address: u64, desc: &[u32; 14]) -> Result<Arc<Image>, No> {
+    let s = b::shape(desc);
+    let p = in_place::pick_permuted(&s).ok_or(No::Never(Why::Size))?;
+    let Permuted { vk_format, typeless, mips, size, alignment, element_log2 } = p;
+    let vk = b::vk().ok_or(No::Never(Why::View))?;
+    if !address.is_multiple_of(alignment) {
+        return refuse(address, "address not aligned to the layout", Why::Size);
+    }
+    if crate::um::gpu_at(address, size).is_none() {
+        return Err(No::Later);
+    }
+    let host = crate::host::host().ok_or(No::Never(Why::Heap))?;
+    let bytes = size.next_multiple_of(65536);
+    let desc_heap = D3D12_HEAP_DESC {
+        SizeInBytes: bytes,
+        Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+        Alignment: D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT as u64,
+        Flags: D3D12_HEAP_FLAG_NONE,
+    };
+    let mut heap: Option<ID3D12Heap> = None;
+    // SAFETY: plain creation of a device-local heap.
+    if unsafe { host.device.CreateHeap(&desc_heap, &mut heap) }.is_err() {
+        return refuse(address, "no card heap for a permuted texture", Why::Heap);
+    }
+    let heap = heap.ok_or(No::Never(Why::Heap))?;
+    let bdesc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: bytes,
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+        ..Default::default()
+    };
+    let mut buffer: Option<ID3D12Resource> = None;
+    // SAFETY: a buffer over the whole heap.
+    if unsafe { host.device.CreatePlacedResource(&heap, 0, &bdesc, D3D12_RESOURCE_STATE_COMMON, None, &mut buffer) }.is_err() {
+        return refuse(address, "no buffer over a permuted texture's heap", Why::Heap);
+    }
+    let buffer = buffer.ok_or(No::Never(Why::Heap))?;
+    let (mut memory, mut heap_offset, mut memory_type) = (0u64, 0u64, 0u32);
+    // SAFETY: slot 20 of ID3D12DXVKInteropDevice3 is GetVulkanHeapInfo; a live heap.
+    let got = unsafe {
+        let info: b::GetHeapInfo = b::method(vk.interop3 as *mut c_void, b::INTEROP3_GET_HEAP_INFO);
+        info(vk.interop3 as *mut c_void, heap.as_raw(), &mut memory, &mut heap_offset, &mut memory_type)
+    };
+    if got.is_err() || memory == 0 {
+        return refuse(address, "no Vulkan memory behind the permuted heap", Why::Type);
+    }
+    let info = b::ImageCreateInfo {
+        s_type: b::STRUCTURE_IMAGE_CREATE_INFO,
+        next: std::ptr::null(),
+        flags: b::CREATE_MUTABLE_FORMAT | in_place::force_flag(in_place::Forced::Kb4),
+        image_type: b::IMAGE_TYPE_2D,
+        format: vk_format,
+        extent: [s.width, s.height, 1],
+        mip_levels: mips,
+        array_layers: 1,
+        samples: b::SAMPLE_COUNT_1,
+        tiling: b::TILING_OPTIMAL,
+        usage: b::USAGE_SAMPLED | b::USAGE_TRANSFER_SRC,
+        sharing: 0,
+        queue_family_count: 0,
+        queue_families: std::ptr::null(),
+        initial_layout: 0,
+    };
+    let mut image_vk = 0u64;
+    // SAFETY: vkd3d's live device; a filled create info.
+    if unsafe { (vk.create_image)(vk.device, &info, std::ptr::null(), &mut image_vk) } != 0 {
+        return refuse(address, "vkCreateImage failed", Why::View);
+    }
+    let mut req = b::MemoryRequirements::default();
+    // SAFETY: the image just made.
+    unsafe { (vk.requirements)(vk.device, image_vk, &mut req) };
+    let reason = if req.size != size {
+        Some(("driver size differs from the console size (driver not patched?)", Why::Size))
+    } else if req.alignment == 0 || !heap_offset.is_multiple_of(req.alignment) {
+        Some(("heap offset not aligned for the driver", Why::Size))
+    } else if req.type_bits & (1 << memory_type) == 0 {
+        Some(("heap memory type not allowed for images", Why::Type))
+    } else {
+        None
+    };
+    // SAFETY: the image and memory are live; offset checked above.
+    let bound = reason.is_none() && unsafe { (vk.bind)(vk.device, image_vk, memory, heap_offset) } == 0;
+    if !bound {
+        // SAFETY: the image is ours and unused.
+        unsafe { (vk.destroy_image)(vk.device, image_vk, std::ptr::null()) };
+        let (why, kind) = reason.unwrap_or(("vkBindImageMemory failed", Why::View));
+        return refuse(address, why, kind);
+    }
+    let desc1 = D3D12_RESOURCE_DESC1 {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        Alignment: 0,
+        Width: u64::from(s.width),
+        Height: s.height,
+        DepthOrArraySize: 1,
+        MipLevels: mips as u16,
+        Format: DXGI_FORMAT(typeless as i32),
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
+        Flags: D3D12_RESOURCE_FLAG_NONE,
+        SamplerFeedbackMipRegion: Default::default(),
+    };
+    let mut out = std::ptr::null_mut();
+    // SAFETY: slot 10 of ID3D12DeviceExt1 is CreateResourceFromBorrowedHandle.
+    let hr = unsafe {
+        let create: b::CreateBorrowed = b::method(vk.ext1 as *mut c_void, b::EXT1_CREATE_BORROWED);
+        create(vk.ext1 as *mut c_void, &desc1, image_vk, &mut out)
+    };
+    if hr.is_err() || out.is_null() {
+        // SAFETY: the image is ours and unused.
+        unsafe { (vk.destroy_image)(vk.device, image_vk, std::ptr::null()) };
+        return refuse(address, "CreateResourceFromBorrowedHandle failed", Why::View);
+    }
+    // SAFETY: an owned reference returned by vkd3d.
+    let image = unsafe { ID3D12Resource::from_raw(out) };
+    crate::host::name(&image, || format!("title texture permuted {address:#x}"));
+    crate::host::name(&buffer, || format!("title texture permuted buffer {address:#x}"));
+    Ok(Arc::new(Image {
+        image,
+        buffer,
+        _heap: heap,
+        vk_image: image_vk,
+        start: address,
+        len: size,
+        element_log2,
+    }))
+}
+
+fn unlive(image: &Image) {
+    LIVE.lock().unwrap_or_else(|e| e.into_inner()).remove(&image.start);
+    BYTES.fetch_sub(image.len, Relaxed);
+    COUNTS[8].fetch_sub(1, Relaxed);
+}
+
+fn retire(e: Entry) {
+    let image = e.shared;
+    crate::host::retire(Owned(Some(image.image.clone()), image.vk_image));
+    crate::host::retire_resource(image.buffer.clone());
+    RELEASED.fetch_add(1, Relaxed);
+}
+
+const IDLE_FRAMES: u64 = 600;
+
+/// Lets go of permuted textures no slot shows and none used lately
+/// (called with the idle sweep, `resource::let_go_idle`).
+pub(crate) fn let_go_idle() {
+    if !on() || !any() {
+        return;
+    }
+    let now = crate::frame::current();
+    let mut gone = Vec::new();
+    {
+        let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(map) = made.as_mut() else { return };
+        map.retain(|_, v| match v {
+            Made::Texture(e) if now.saturating_sub(e.used.load(Relaxed)) > IDLE_FRAMES && b::refs(&e.shared.image) == 1 => {
+                if let Made::Texture(e) = std::mem::replace(v, Made::Refused) {
+                    gone.push(*e);
+                }
+                false
+            }
+            _ => true,
+        });
+    }
+    for e in gone {
+        unlive(&e.shared);
+        retire(e);
+    }
+}
+
+/// Memory `[start, start + len)` is (or will be) written by the card or
+/// freed by the title: permuted textures over it are let go of.
+pub(crate) fn let_go(start: u64, len: u64, why: Gone) {
+    if !on() || len == 0 {
+        return;
+    }
+    let end = start.saturating_add(len);
+    let hit: Vec<u64> = {
+        let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+        live.range(..end).filter(|(_, i)| i.start + i.len > start).map(|(&s, _)| s).collect()
+    };
+    if hit.is_empty() {
+        return;
+    }
+    let mut gone = Vec::new();
+    {
+        let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(map) = made.as_mut() {
+            for v in map.values_mut() {
+                if matches!(v, Made::Texture(e) if hit.contains(&e.shared.start))
+                    && let Made::Texture(e) = std::mem::replace(v, Made::Refused)
+                {
+                    gone.push(*e);
+                }
+            }
+        }
+    }
+    for e in gone {
+        let (s, l) = (e.shared.start, e.shared.len);
+        unlive(&e.shared);
+        GONE[why as usize].fetch_add(1, Relaxed);
+        retire(e);
+        if !matches!(why, Gone::Landed) {
+            crate::descriptor::host::remapped_by(s as usize, l as usize, crate::texture::work::Origin::Gpu);
+        }
+    }
+}
+
+/// Whether any texture is permuted (cheap test for hooks on hot paths).
+pub(crate) fn any() -> bool {
+    COUNTS[8].load(Relaxed) != 0
+}
+
+/// A slot was kept out of the texture queue because it shows one.
+pub(crate) fn skipped() {
+    SKIPPED.fetch_add(1, Relaxed);
+}
+
+/// Told writes or remaps of `[start, end)` (I-2.4).
+pub(crate) fn dirty(_start: u64, _end: u64) {}
+
+/// The first permutation of a newly made texture (I-2.4).
+fn enqueue(_image: &Arc<Image>, _from: u64, _bytes: u64) {}
