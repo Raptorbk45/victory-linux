@@ -61,8 +61,8 @@ impl Drop for Image {
 struct Entry {
     shared: Arc<Image>,
     used: AtomicU64,
-    /// Frame the last whole permutation was asked for.
-    whole: AtomicU64,
+    /// When the last whole permutation was asked for.
+    whole: Arc<Mutex<crate::clock::Instant>>,
 }
 
 enum Made {
@@ -128,12 +128,19 @@ fn trace() -> bool {
     *T.get_or_init(|| std::env::var("VICTORY_TEX_PERMUTE_TRACE").is_ok_and(|v| v == "1"))
 }
 
-/// Frames between whole permutations of a live texture (0: never).
+/// Seconds between whole permutations of a live texture (0: never).
 pub(crate) fn full_every() -> u64 {
     static F: OnceLock<u64> = OnceLock::new();
     *F.get_or_init(|| {
-        std::env::var("VICTORY_TEX_PERMUTE_FULL_EVERY").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(240)
+        if std::env::var("VICTORY_TEX_PERMUTE_FULL_EVERY").ok().and_then(|v| v.trim().parse::<u64>().ok()) == Some(0) {
+            return 0;
+        }
+        std::env::var("VICTORY_TEX_PERMUTE_FULL_SECONDS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(8)
     })
+}
+
+fn full_due(elapsed: std::time::Duration, seconds: u64) -> bool {
+    seconds != 0 && elapsed >= std::time::Duration::from_secs(seconds)
 }
 
 /// The pass's root constants, in the order the shader's `cbuffer Run` declares them.
@@ -403,7 +410,7 @@ pub(crate) fn resource(address: u64, desc: &[u32; 14]) -> Option<ID3D12Resource>
                 Made::Texture(Box::new(Entry {
                     shared: shared.clone(),
                     used: AtomicU64::new(frame),
-                    whole: AtomicU64::new(frame),
+                    whole: Arc::new(Mutex::new(crate::clock::Instant::now())),
                 })),
             );
             enqueue(&shared, 0, shared.len);
@@ -704,9 +711,10 @@ pub(crate) fn skipped() {
 }
 
 /// Asks whole permutations of live textures whose last one is
-/// `full_every()` frames old, at most `FULL_BYTES_A_CALL` a call
-/// (the call comes once per frame-rate line).
-const FULL_BYTES_A_CALL: u64 = 64 << 20;
+/// `full_every()` seconds old, at most `FULL_BYTES_A_CALL` and
+/// `FULL_A_CALL` textures a call (the call comes once per frame-rate line).
+const FULL_BYTES_A_CALL: u64 = 16 << 20;
+const FULL_A_CALL: usize = 256;
 
 pub(crate) fn tick() {
     sweep();
@@ -714,26 +722,32 @@ pub(crate) fn tick() {
     if every == 0 || !any() {
         return;
     }
-    let now = crate::frame::current();
-    let mut budget = FULL_BYTES_A_CALL;
-    let due: Vec<Arc<Image>> = {
+    let now = crate::clock::Instant::now();
+    let frame = crate::frame::current();
+    let mut due: Vec<(crate::clock::Instant, Arc<Image>, Arc<Mutex<crate::clock::Instant>>)> = {
         let made = MADE.lock().unwrap_or_else(|e| e.into_inner());
         let Some(map) = made.as_ref() else { return };
         map.values()
             .filter_map(|m| match m {
-                Made::Texture(e) if now.saturating_sub(e.whole.load(Relaxed)) >= every => {
-                    if budget < e.shared.len {
-                        return None;
-                    }
-                    budget -= e.shared.len;
-                    e.whole.store(now, Relaxed);
-                    Some(e.shared.clone())
+                Made::Texture(e) if frame.saturating_sub(e.used.load(Relaxed)) <= 2 * IDLE_FRAMES => {
+                    let last = *e.whole.lock().unwrap_or_else(|e| e.into_inner());
+                    full_due(now.saturating_duration_since(last), every)
+                        .then(|| (last, e.shared.clone(), e.whole.clone()))
                 }
                 _ => None,
             })
             .collect()
     };
-    for image in due {
+    due.sort_by_key(|(last, _, _)| *last);
+    let mut budget = FULL_BYTES_A_CALL;
+    let mut n = 0usize;
+    for (_, image, whole) in due {
+        if n >= FULL_A_CALL || budget < image.len {
+            break;
+        }
+        budget -= image.len;
+        n += 1;
+        *whole.lock().unwrap_or_else(|e| e.into_inner()) = now;
         DONE[2].fetch_add(1, Relaxed);
         enqueue(&image, 0, image.len);
     }
@@ -777,7 +791,7 @@ pub(crate) fn line(frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::grave_ready;
+    use super::{full_due, grave_ready};
 
     #[test]
     fn grave_waits_for_external_image_references() {
@@ -789,5 +803,13 @@ mod tests {
     #[test]
     fn grave_releases_through_the_bury_queue() {
         assert!(crate::host::BURY_LAG > 0, "the release waits for submissions");
+    }
+
+    #[test]
+    fn full_due_is_measured_in_whole_seconds() {
+        assert!(!full_due(std::time::Duration::from_millis(7_999), 8));
+        assert!(full_due(std::time::Duration::from_secs(8), 8));
+        assert!(full_due(std::time::Duration::from_secs(9), 8));
+        assert!(!full_due(std::time::Duration::from_secs(9), 0));
     }
 }
