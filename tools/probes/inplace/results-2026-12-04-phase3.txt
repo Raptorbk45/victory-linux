@@ -279,3 +279,353 @@ THROUGHPUT S5P c4096 8B src=gtt: 13.95 GB/s (0.802 ms/pass, 10.7 MiB) -> 34 MB/f
 THROUGHPUT S5P c4096 16B src=gtt: 13.23 GB/s (1.691 ms/pass, 21.3 MiB) -> 34 MB/frame ≈ 2.57 ms
 ===== STEP s5p_all rc=0 =====
 --- journal s5p_all ---
+===== STEP hole_prt START 2026-12-04 21:23:09 =====
+VVL messenger: on (ERROR aborts)
+DEVICE AMD Radeon RX 7700 XT (RADV NAVI32) | radv Mesa 26.3.1 (git-fec8830e9c) | timestampPeriod=10
+GUARD OK /mnt/fast/victorylinux/.scratch/mesa-inplace-inst/lib/libvulkan_radeon.so
+HOLE-PRT page=64 outside=OK inside: zero=8192 stale=0 other=0
+===== STEP hole_prt rc=0 =====
+--- journal hole_prt ---
+===== STEP complete_with_s5p_hole START 2026-12-04 21:23:12 =====
+VVL messenger: on (ERROR aborts)
+DEVICE AMD Radeon RX 7700 XT (RADV NAVI32) | radv Mesa 26.3.1 (git-fec8830e9c) | timestampPeriod=10
+GUARD OK /mnt/fast/victorylinux/.scratch/mesa-inplace-inst/lib/libvulkan_radeon.so
+SIZE  S10 c64        8B driver=65536 console=65536 equal
+LAYOUT S10 c64       offset=0 size=65536 rowPitch=1024
+S10F  c64        8B 64KB_D: OK (341 elements, 5 mips)
+SIZE  S10 c64        8B driver=65536 console=65536 equal
+LAYOUT S10 c64       offset=0 size=65536 rowPitch=1024
+S10F  c64        16B 64KB_D: OK (341 elements, 5 mips)
+SIZE  S10 c256       8B driver=65536 console=65536 equal
+LAYOUT S10 c256      offset=0 size=65536 rowPitch=1024
+S10F  c256       8B 64KB_D: OK (5461 elements, 7 mips)
+SIZE  S10 c256       8B driver=131072 console=131072 equal
+LAYOUT S10 c256      offset=0 size=131072 rowPitch=1024
+S10F  c256       16B 64KB_D: OK (5461 elements, 7 mips)
+SIZE  S10 c1024x512  8B driver=393216 console=393216 equal
+LAYOUT S10 c1024x512 offset=0 size=393216 rowPitch=2048
+S10F  c1024x512  8B 64KB_D: OK (43691 elements, 9 mips)
+SIZE  S10 c1024x512  8B driver=786432 console=786432 equal
+LAYOUT S10 c1024x512 offset=0 size=786432 rowPitch=4096
+S10F  c1024x512  16B 64KB_D: OK (43691 elements, 9 mips)
+SIZE  S10 c1000x600  8B driver=589824 console=589824 equal
+LAYOUT S10 c1000x600 offset=0 size=589824 rowPitch=2048
+S10F  c1000x600  8B 64KB_D: OK (49897 elements, 8 mips)
+SIZE  S10 c1000x600  8B driver=1179648 console=1179648 equal
+LAYOUT S10 c1000x600 offset=0 size=1179648 rowPitch=4096
+S10F  c1000x600  16B 64KB_D: OK (49897 elements, 8 mips)
+SIZE  S10 c4096      8B driver=11206656 console=11206656 equal
+LAYOUT S10 c4096     offset=0 size=11206656 rowPitch=8192
+S10F  c4096      8B 64KB_D: OK (1398101 elements, 11 mips)
+SIZE  S10 c4096      8B driver=22413312 console=22413312 equal
+LAYOUT S10 c4096     offset=0 size=22413312 rowPitch=16384
+S10F  c4096      16B 64KB_D: OK (1398101 elements, 11 mips)
+SIZE  S10 c4096      8B driver=22413312 console=22413312 equal
+LAYOUT S10 c4096     offset=0 size=22413312 rowPitch=16384
+THROUGHPUT S10F c4096 16B read+write: 13.17 GB/s (1.698 ms per pass, 21.3 MiB)
+S10BC bytes c8         BC1: OK
+S10BC decode c8         BC1: OK
+S10BC bytes c8         BC3: OK
+S10BC decode c8         BC3: OK
+S10BC bytes c8         BC7: OK
+S10BC bytes c64        BC1: OK
+S10BC decode c64        BC1: OK
+S10BC bytes c64        BC3: OK
+S10BC decode c64        BC3: OK
+S10BC bytes c64        BC7: OK
+S10BC bytes c256       BC1: OK
+S10BC decode c256       BC1: OK
+S10BC bytes c256       BC3: OK
+S10BC decode c256       BC3: OK
+S10BC bytes c256       BC7: OK
+S10BC bytes c1024x512  BC1: OK
+S10BC decode c1024x512  BC1: OK
+S10BC bytes c1024x512  BC3: OK
+S10BC decode c1024x512  BC3: OK
+S10BC bytes c1024x512  BC7: OK
+S10BC bytes c1000x600  BC1: OK
+S10BC decode c1000x600  BC1: OK
+S10BC bytes c1000x600  BC3: OK
+S10BC decode c1000x600  BC3: OK
+S10BC bytes c1000x600  BC7: OK
+S10BC bytes c4096      BC1: OK
+S10BC decode c4096      BC1: OK
+S10BC bytes c4096      BC3: OK
+S10BC decode c4096      BC3: OK
+S10BC bytes c4096      BC7: OK
+S5P permutation 8B: bijective [0, 1, 2, 3, 16, 17, 18, 19, 4, 5, 6, 7, 20, 21, 22, 23, 8, 9, 10, 11, 24, 25, 26, 27, 12, 13, 14, 15, 28, 29, 30, 31]
+S5P permutation 16B: bijective [0, 2, 8, 10, 1, 3, 9, 11, 4, 6, 12, 14, 5, 7, 13, 15]
+S5P c8         8B src=gtt: OK
+S5P c8         16B src=gtt: OK
+S5P c64        8B src=gtt: OK
+S5P c64        16B src=gtt: OK
+S5P c256       8B src=gtt: OK
+S5P c256       16B src=gtt: OK
+S5P c1024x512  8B src=gtt: OK
+S5P c1024x512  16B src=gtt: OK
+S5P c1000x600  8B src=gtt: OK
+S5P c1000x600  16B src=gtt: OK
+S5P c4096      8B src=gtt: OK
+S5P c4096      16B src=gtt: OK
+THROUGHPUT S5P c4096 8B src=gtt: 13.98 GB/s (0.800 ms/pass, 10.7 MiB) -> 34 MB/frame ≈ 2.43 ms
+THROUGHPUT S5P c4096 16B src=gtt: 13.27 GB/s (1.686 ms/pass, 21.3 MiB) -> 34 MB/frame ≈ 2.56 ms
+HOLE-PRT page=64 outside=OK inside: zero=8192 stale=0 other=0
+SUMMARY2 S10F=OK S10BC=OK S5P=OK HOLE-PRT=OK
+===== STEP complete_with_s5p_hole rc=0 =====
+--- journal complete_with_s5p_hole ---
+===== STEP regression_phase1_final START 2026-12-04 21:23:17 (normal driver) =====
+CHECK formula 8B Swizzle(5) c64: OK
+CHECK BC1 8B Swizzle(5) c64: OK
+CHECK formula 8B Swizzle(10) c64: OK
+CHECK BC1 8B Swizzle(10) c64: OK
+CHECK formula 16B Swizzle(5) c64: OK
+CHECK BC7 16B Swizzle(5) c64: OK
+CHECK formula 16B Swizzle(10) c64: OK
+CHECK BC7 16B Swizzle(10) c64: OK
+CHECK formula 8B Swizzle(5) c256: OK
+CHECK BC1 8B Swizzle(5) c256: OK
+CHECK formula 8B Swizzle(10) c256: OK
+CHECK BC1 8B Swizzle(10) c256: OK
+CHECK formula 16B Swizzle(5) c256: OK
+CHECK BC7 16B Swizzle(5) c256: OK
+CHECK formula 16B Swizzle(10) c256: OK
+CHECK BC7 16B Swizzle(10) c256: OK
+CHECK formula 8B Swizzle(5) c1024x512: OK
+CHECK BC1 8B Swizzle(5) c1024x512: OK
+CHECK formula 8B Swizzle(10) c1024x512: OK
+CHECK BC1 8B Swizzle(10) c1024x512: OK
+CHECK formula 16B Swizzle(5) c1024x512: OK
+CHECK BC7 16B Swizzle(5) c1024x512: OK
+CHECK formula 16B Swizzle(10) c1024x512: OK
+CHECK BC7 16B Swizzle(10) c1024x512: OK
+CHECK formula 8B Swizzle(5) c1000x600: OK
+CHECK BC1 8B Swizzle(5) c1000x600: OK
+CHECK formula 8B Swizzle(10) c1000x600: OK
+CHECK BC1 8B Swizzle(10) c1000x600: OK
+CHECK formula 16B Swizzle(5) c1000x600: OK
+CHECK BC7 16B Swizzle(5) c1000x600: OK
+CHECK formula 16B Swizzle(10) c1000x600: OK
+CHECK BC7 16B Swizzle(10) c1000x600: OK
+CHECK formula 8B Swizzle(5) c4096: OK
+CHECK BC1 8B Swizzle(5) c4096: OK
+CHECK formula 8B Swizzle(10) c4096: OK
+CHECK BC1 8B Swizzle(10) c4096: OK
+CHECK formula 16B Swizzle(5) c4096: OK
+CHECK BC7 16B Swizzle(5) c4096: OK
+CHECK formula 16B Swizzle(10) c4096: OK
+CHECK BC7 16B Swizzle(10) c4096: OK
+VVL messenger: on (ERROR aborts)
+DEVICE AMD Radeon RX 7700 XT (RADV NAVI32) | radv Mesa 26.3.1 (git-fec8830e9c) | timestampPeriod=10
+MOD 0x200000000000a04 R32G32_UINT advertised=yes planes=1 sampled=true
+MOD 0x200000000000a04 R32G32_UINT advertised=yes planes=1 sampled=yes maxMip=15 maxExtent=16384x16384
+S10 16B: UNSUPPORTED (RADV: no tiled modifiers above 64 bpp, ac_surface.c:602)
+SIZE  S10 c64        8B driver=65536 console=65536 equal
+LAYOUT S10 c64       offset=0 size=65536 rowPitch=1024
+S10   c64        8B 64KB_D: OK (341 elements, 5 mips)
+SIZE  S10 c256       8B driver=65536 console=65536 equal
+LAYOUT S10 c256      offset=0 size=65536 rowPitch=1024
+S10   c256       8B 64KB_D: OK (5461 elements, 7 mips)
+SIZE  S10 c1024x512  8B driver=393216 console=393216 equal
+LAYOUT S10 c1024x512 offset=0 size=393216 rowPitch=2048
+S10   c1024x512  8B 64KB_D: OK (43691 elements, 9 mips)
+SIZE  S10 c1000x600  8B driver=589824 console=589824 equal
+LAYOUT S10 c1000x600 offset=0 size=589824 rowPitch=2048
+S10   c1000x600  8B 64KB_D: OK (49897 elements, 8 mips)
+SIZE  S10 c4096      8B driver=11206656 console=11206656 equal
+LAYOUT S10 c4096     offset=0 size=11206656 rowPitch=8192
+S10   c4096      8B 64KB_D: OK (1398101 elements, 11 mips)
+SIZE  S10 c4096      8B driver=11206656 console=11206656 equal
+LAYOUT S10 c4096     offset=0 size=11206656 rowPitch=8192
+THROUGHPUT S10 c4096 8B read+write: 13.18 GB/s (0.849 ms per pass, 10.7 MiB)
+S5    c64        8B 4KB_S   src=vram: OK
+S5    c64        8B 4KB_S   src=gtt: OK
+S5    c64        8B 64KB_D  src=vram: OK
+S5    c64        8B 64KB_D  src=gtt: OK
+S5    c64        16B 4KB_S   src=vram: OK
+S5    c64        16B 4KB_S   src=gtt: OK
+S5    c64        16B 64KB_D  src=vram: OK
+S5    c64        16B 64KB_D  src=gtt: OK
+S5    c256       8B 4KB_S   src=vram: OK
+S5    c256       8B 4KB_S   src=gtt: OK
+S5    c256       8B 64KB_D  src=vram: OK
+S5    c256       8B 64KB_D  src=gtt: OK
+S5    c256       16B 4KB_S   src=vram: OK
+S5    c256       16B 4KB_S   src=gtt: OK
+S5    c256       16B 64KB_D  src=vram: OK
+S5    c256       16B 64KB_D  src=gtt: OK
+S5    c1024x512  8B 4KB_S   src=vram: OK
+S5    c1024x512  8B 4KB_S   src=gtt: OK
+S5    c1024x512  8B 64KB_D  src=vram: OK
+S5    c1024x512  8B 64KB_D  src=gtt: OK
+S5    c1024x512  16B 4KB_S   src=vram: OK
+S5    c1024x512  16B 4KB_S   src=gtt: OK
+S5    c1024x512  16B 64KB_D  src=vram: OK
+S5    c1024x512  16B 64KB_D  src=gtt: OK
+S5    c1000x600  8B 4KB_S   src=vram: OK
+S5    c1000x600  8B 4KB_S   src=gtt: OK
+S5    c1000x600  8B 64KB_D  src=vram: OK
+S5    c1000x600  8B 64KB_D  src=gtt: OK
+S5    c1000x600  16B 4KB_S   src=vram: OK
+S5    c1000x600  16B 4KB_S   src=gtt: OK
+S5    c1000x600  16B 64KB_D  src=vram: OK
+S5    c1000x600  16B 64KB_D  src=gtt: OK
+S5    c4096      8B 4KB_S   src=vram: OK
+S5    c4096      8B 4KB_S   src=gtt: OK
+S5    c4096      8B 64KB_D  src=vram: OK
+S5    c4096      8B 64KB_D  src=gtt: OK
+S5    c4096      16B 4KB_S   src=vram: OK
+S5    c4096      16B 4KB_S   src=gtt: OK
+S5    c4096      16B 64KB_D  src=vram: OK
+S5    c4096      16B 64KB_D  src=gtt: OK
+THROUGHPUT S5 c4096 8B 4KB_S src=vram: 211.47 GB/s (0.053 ms/pass, 10.7 MiB) -> 34 MB/frame ≈ 0.16 ms
+THROUGHPUT S5 c4096 8B 4KB_S src=gtt: 14.02 GB/s (0.798 ms/pass, 10.7 MiB) -> 34 MB/frame ≈ 2.43 ms
+THROUGHPUT S5 c4096 8B 64KB_D src=vram: 182.77 GB/s (0.061 ms/pass, 10.7 MiB) -> 34 MB/frame ≈ 0.19 ms
+THROUGHPUT S5 c4096 8B 64KB_D src=gtt: 14.02 GB/s (0.798 ms/pass, 10.7 MiB) -> 34 MB/frame ≈ 2.43 ms
+THROUGHPUT S5 c4096 16B 4KB_S src=vram: 193.36 GB/s (0.116 ms/pass, 21.3 MiB) -> 34 MB/frame ≈ 0.18 ms
+THROUGHPUT S5 c4096 16B 4KB_S src=gtt: 13.71 GB/s (1.632 ms/pass, 21.3 MiB) -> 34 MB/frame ≈ 2.48 ms
+THROUGHPUT S5 c4096 16B 64KB_D src=vram: 191.81 GB/s (0.117 ms/pass, 21.3 MiB) -> 34 MB/frame ≈ 0.18 ms
+THROUGHPUT S5 c4096 16B 64KB_D src=gtt: 13.63 GB/s (1.642 ms/pass, 21.3 MiB) -> 34 MB/frame ≈ 2.50 ms
+SUMMARY S10=OK S5=OK
+===== STEP regression_phase1_final rc=0 =====
+--- journal regression_phase1_final ---
+===== STEP selftest_vvl_final START 2026-12-04 21:23:37 (no submit) =====
+VVL messenger: on (ERROR aborts)
+DEVICE AMD Radeon RX 7700 XT (RADV NAVI32) | radv Mesa 26.3.1 (git-fec8830e9c) | timestampPeriod=10
+VVL-ABORT [VUID-VkImageSubresourceRange-layerCount-01721] Validation Error: [ VUID-VkImageSubresourceRange-layerCount-01721 ] Object 0: handle = 0x20000000002, type = VK_OBJECT_TYPE_IMAGE; | MessageID = 0x3cf4c632 | vkCreateImageView(): pCreateInfo->subresourceRange.layerCount is zero. The Vulkan spec states: If layerCount is not VK_REMAINING_ARRAY_LAYERS, it must be greater than 0 (https://www.khronos.org/registry/vulkan/specs/1.3-extensions/html/vkspec.html#VUID-VkImageSubresourceRange-layerCount-01721)
+timeout: la orden monitorizada ha volcado un 'core'
+===== STEP selftest_vvl_final rc=134 (134=SIGABRT expected) =====
+--- journal selftest_vvl_final ---
+===== VVL SETUP =====
+manifest: /tmp/opencode/vvl/VkLayer_khronos_validation.json
+library:  /home/emilianolx/.local/share/Steam/steamrt64/libVkLayer_khronos_validation.so
+env: VK_ADD_LAYER_PATH=/tmp/opencode/vvl VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
+env: VK_LAYER_DEBUG_ACTION=VK_DBG_LAYER_ACTION_BREAK
+env: VK_LAYER_MESSAGE_ID_FILTER=VUID-VkImageCreateInfo-flags-parameter,VUID-vkGetImageSubresourceLayout-image-07790
+env: VK_LOADER_LAYERS_DISABLE=~implicit~ (the installed LSFG layer is broken and aborted the loader)
+loader evidence (from the initial VK_LOADER_DEBUG=layer run):
+[Vulkan Loader] DEBUG | LAYER:  Loading layer library /home/emilianolx/.local/share/Steam/steamrt64/libVkLayer_khronos_validation.so
+[Vulkan Loader] INFO | LAYER:   Insert instance layer "VK_LAYER_KHRONOS_validation" (/home/emilianolx/.local/share/Steam/steamrt64/libVkLayer_khronos_validation.so)
+[Vulkan Loader] DEBUG | LAYER:  Loading layer library libVkLayer_MESA_device_select.so
+[Vulkan Loader] INFO | LAYER:   Insert instance layer "VK_LAYER_MESA_device_select" (/usr/lib/libVkLayer_MESA_device_select.so)
+expected-by-design VUIDs are suppressed/ignored: VUID-VkImageCreateInfo-flags-parameter (custom RADV bits), VUID-vkGetImageSubresourceLayout-image-07790 (OPTIMAL layout query)
+===== STEP hole_prt_c8 START 2026-12-04 21:24:32 =====
+VVL messenger: on (ERROR aborts)
+DEVICE AMD Radeon RX 7700 XT (RADV NAVI32) | radv Mesa 26.3.1 (git-fec8830e9c) | timestampPeriod=10
+GUARD OK /mnt/fast/victorylinux/.scratch/mesa-inplace-inst/lib/libvulkan_radeon.so
+HOLE-PRT features: sparseBinding=1 residencyNonResidentStrict=1
+VVL-ABORT [VUID-VkSparseImageOpaqueMemoryBindInfo-bindCount-arraylength] Validation Error: [ VUID-VkSparseImageOpaqueMemoryBindInfo-bindCount-arraylength ] | MessageID = 0x374f7a0c | vkQueueBindSparse(): pBindInfo[0].pImageOpaqueBinds[0].bindCount must be greater than 0. The Vulkan spec states: bindCount must be greater than 0 (https://www.khronos.org/registry/vulkan/specs/1.3-extensions/html/vkspec.html#VUID-VkSparseImageOpaqueMemoryBindInfo-bindCount-arraylength)
+timeout: la orden monitorizada ha volcado un 'core'
+===== STEP hole_prt_c8 rc=134 =====
+--- journal hole_prt_c8 ---
+===== STEP hole_prt_c8_guarded START 2026-12-04 21:24:49 =====
+VVL messenger: on (ERROR aborts)
+DEVICE AMD Radeon RX 7700 XT (RADV NAVI32) | radv Mesa 26.3.1 (git-fec8830e9c) | timestampPeriod=10
+GUARD OK /mnt/fast/victorylinux/.scratch/mesa-inplace-inst/lib/libvulkan_radeon.so
+HOLE-PRT features: sparseBinding=1 residencyNonResidentStrict=1
+HOLE-PRT c8 SKIP: 65536 is one 64 KiB page; no unbound middle page and bindCount must be > 0
+===== STEP hole_prt_c8_guarded rc=0 =====
+--- journal hole_prt_c8_guarded ---
+===== STEP hole_prt_c1024x512 START 2026-12-04 21:24:51 =====
+VVL messenger: on (ERROR aborts)
+DEVICE AMD Radeon RX 7700 XT (RADV NAVI32) | radv Mesa 26.3.1 (git-fec8830e9c) | timestampPeriod=10
+GUARD OK /mnt/fast/victorylinux/.scratch/mesa-inplace-inst/lib/libvulkan_radeon.so
+HOLE-PRT features: sparseBinding=1 residencyNonResidentStrict=1
+HOLE-PRT c1024x512 page=2 outside=OK inside: zero=8192 stale=0 other=0
+===== STEP hole_prt_c1024x512 rc=0 =====
+--- journal hole_prt_c1024x512 ---
+===== STEP hole_prt_full_final START 2026-12-04 21:24:56 =====
+VVL messenger: on (ERROR aborts)
+DEVICE AMD Radeon RX 7700 XT (RADV NAVI32) | radv Mesa 26.3.1 (git-fec8830e9c) | timestampPeriod=10
+GUARD OK /mnt/fast/victorylinux/.scratch/mesa-inplace-inst/lib/libvulkan_radeon.so
+HOLE-PRT features: sparseBinding=1 residencyNonResidentStrict=1
+HOLE-PRT page=64 outside=OK inside: zero=8192 stale=0 other=0
+===== STEP hole_prt_full_final rc=0 =====
+--- journal hole_prt_full_final ---
+===== STEP complete_final START 2026-12-04 21:25:00 =====
+VVL messenger: on (ERROR aborts)
+DEVICE AMD Radeon RX 7700 XT (RADV NAVI32) | radv Mesa 26.3.1 (git-fec8830e9c) | timestampPeriod=10
+GUARD OK /mnt/fast/victorylinux/.scratch/mesa-inplace-inst/lib/libvulkan_radeon.so
+SIZE  S10 c64        8B driver=65536 console=65536 equal
+LAYOUT S10 c64       offset=0 size=65536 rowPitch=1024
+S10F  c64        8B 64KB_D: OK (341 elements, 5 mips)
+SIZE  S10 c64        8B driver=65536 console=65536 equal
+LAYOUT S10 c64       offset=0 size=65536 rowPitch=1024
+S10F  c64        16B 64KB_D: OK (341 elements, 5 mips)
+SIZE  S10 c256       8B driver=65536 console=65536 equal
+LAYOUT S10 c256      offset=0 size=65536 rowPitch=1024
+S10F  c256       8B 64KB_D: OK (5461 elements, 7 mips)
+SIZE  S10 c256       8B driver=131072 console=131072 equal
+LAYOUT S10 c256      offset=0 size=131072 rowPitch=1024
+S10F  c256       16B 64KB_D: OK (5461 elements, 7 mips)
+SIZE  S10 c1024x512  8B driver=393216 console=393216 equal
+LAYOUT S10 c1024x512 offset=0 size=393216 rowPitch=2048
+S10F  c1024x512  8B 64KB_D: OK (43691 elements, 9 mips)
+SIZE  S10 c1024x512  8B driver=786432 console=786432 equal
+LAYOUT S10 c1024x512 offset=0 size=786432 rowPitch=4096
+S10F  c1024x512  16B 64KB_D: OK (43691 elements, 9 mips)
+SIZE  S10 c1000x600  8B driver=589824 console=589824 equal
+LAYOUT S10 c1000x600 offset=0 size=589824 rowPitch=2048
+S10F  c1000x600  8B 64KB_D: OK (49897 elements, 8 mips)
+SIZE  S10 c1000x600  8B driver=1179648 console=1179648 equal
+LAYOUT S10 c1000x600 offset=0 size=1179648 rowPitch=4096
+S10F  c1000x600  16B 64KB_D: OK (49897 elements, 8 mips)
+SIZE  S10 c4096      8B driver=11206656 console=11206656 equal
+LAYOUT S10 c4096     offset=0 size=11206656 rowPitch=8192
+S10F  c4096      8B 64KB_D: OK (1398101 elements, 11 mips)
+SIZE  S10 c4096      8B driver=22413312 console=22413312 equal
+LAYOUT S10 c4096     offset=0 size=22413312 rowPitch=16384
+S10F  c4096      16B 64KB_D: OK (1398101 elements, 11 mips)
+SIZE  S10 c4096      8B driver=22413312 console=22413312 equal
+LAYOUT S10 c4096     offset=0 size=22413312 rowPitch=16384
+THROUGHPUT S10F c4096 16B read+write: 13.18 GB/s (1.698 ms per pass, 21.3 MiB)
+S10BC bytes c8         BC1: OK
+S10BC decode c8         BC1: OK
+S10BC bytes c8         BC3: OK
+S10BC decode c8         BC3: OK
+S10BC bytes c8         BC7: OK
+S10BC bytes c64        BC1: OK
+S10BC decode c64        BC1: OK
+S10BC bytes c64        BC3: OK
+S10BC decode c64        BC3: OK
+S10BC bytes c64        BC7: OK
+S10BC bytes c256       BC1: OK
+S10BC decode c256       BC1: OK
+S10BC bytes c256       BC3: OK
+S10BC decode c256       BC3: OK
+S10BC bytes c256       BC7: OK
+S10BC bytes c1024x512  BC1: OK
+S10BC decode c1024x512  BC1: OK
+S10BC bytes c1024x512  BC3: OK
+S10BC decode c1024x512  BC3: OK
+S10BC bytes c1024x512  BC7: OK
+S10BC bytes c1000x600  BC1: OK
+S10BC decode c1000x600  BC1: OK
+S10BC bytes c1000x600  BC3: OK
+S10BC decode c1000x600  BC3: OK
+S10BC bytes c1000x600  BC7: OK
+S10BC bytes c4096      BC1: OK
+S10BC decode c4096      BC1: OK
+S10BC bytes c4096      BC3: OK
+S10BC decode c4096      BC3: OK
+S10BC bytes c4096      BC7: OK
+S5P permutation 8B: bijective [0, 1, 2, 3, 16, 17, 18, 19, 4, 5, 6, 7, 20, 21, 22, 23, 8, 9, 10, 11, 24, 25, 26, 27, 12, 13, 14, 15, 28, 29, 30, 31]
+S5P permutation 16B: bijective [0, 2, 8, 10, 1, 3, 9, 11, 4, 6, 12, 14, 5, 7, 13, 15]
+S5P c8         8B src=gtt: OK
+S5P c8         16B src=gtt: OK
+S5P c64        8B src=gtt: OK
+S5P c64        16B src=gtt: OK
+S5P c256       8B src=gtt: OK
+S5P c256       16B src=gtt: OK
+S5P c1024x512  8B src=gtt: OK
+S5P c1024x512  16B src=gtt: OK
+S5P c1000x600  8B src=gtt: OK
+S5P c1000x600  16B src=gtt: OK
+S5P c4096      8B src=gtt: OK
+S5P c4096      16B src=gtt: OK
+THROUGHPUT S5P c4096 8B src=gtt: 13.96 GB/s (0.801 ms/pass, 10.7 MiB) -> 34 MB/frame ≈ 2.43 ms
+THROUGHPUT S5P c4096 16B src=gtt: 13.11 GB/s (1.707 ms/pass, 21.3 MiB) -> 34 MB/frame ≈ 2.59 ms
+HOLE-PRT features: sparseBinding=1 residencyNonResidentStrict=1
+HOLE-PRT page=64 outside=OK inside: zero=8192 stale=0 other=0
+SUMMARY2 S10F=OK S10BC=OK S5P=OK HOLE-PRT=OK
+===== STEP complete_final rc=0 =====
+--- journal complete_final ---

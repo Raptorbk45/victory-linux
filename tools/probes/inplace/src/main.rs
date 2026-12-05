@@ -1,4 +1,5 @@
 mod cases;
+mod hole;
 mod phase2;
 mod s10bc;
 mod s5p;
@@ -72,6 +73,17 @@ fn main() {
                 }
             }
             let ok = s5p::run(&vk);
+            std::process::exit(if ok { 0 } else { 1 });
+        }
+        if mode == "hole" {
+            match vk::phase2_guard() {
+                Ok(g) => println!("GUARD OK {g}"),
+                Err(e) => {
+                    println!("GUARD FAIL {e}");
+                    std::process::exit(4);
+                }
+            }
+            let ok = hole::run_prt(&vk);
             std::process::exit(if ok { 0 } else { 1 });
         }
         let (mut s10ok, mut s5ok) = (true, true);
