@@ -172,6 +172,91 @@ pub fn pick(s: &Shape) -> Option<Pick> {
     })
 }
 
+/// What a console `SW_4KB_S` texture needs to be served by a `SW_4KB_D`
+/// image its bytes are permuted into (`VICTORY_TEX_PERMUTE`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Permuted {
+    pub vk_format: u32,
+    pub typeless: u32,
+    pub mips: u32,
+    /// Bytes of the whole chain (the same in `SW_4KB_S` and `SW_4KB_D`).
+    pub size: u64,
+    pub alignment: u64,
+    /// log2 of the element (block) size: 3 (BC1, BC4) or 4 (the other BC).
+    pub element_log2: u32,
+}
+
+/// A cheap first look, as [`candidate`], for the mode-5 textures: the
+/// library's pick (0, `SW_4KB_S` for a 2D texture without target, depth or
+/// unordered access) or `SW_4KB_S` itself.
+pub fn permute_candidate(desc: &[u32; 14]) -> bool {
+    desc[0] == 3
+        && matches!(desc[11], 0 | 0x105)
+        && bc(desc[8]).is_some()
+        && desc[7] & 0xffff == 1
+        && desc[9] <= 1
+        && desc[12] & 0x7 == 0
+}
+
+/// `Some` if this mode-5 texture can be served by a permuted `SW_4KB_D` image.
+pub fn pick_permuted(s: &Shape) -> Option<Permuted> {
+    const WRITABLE: u32 = 0x1 | 0x2 | 0x4;
+    if s.dimension != Dimension::Tex2d || s.depth_or_array != 1 || s.samples > 1 || s.flags & WRITABLE != 0 {
+        return None;
+    }
+    if !matches!(s.layout, 0 | 0x105) {
+        return None;
+    }
+    let (vk_format, typeless) = bc(s.format)?;
+    let make = |swizzle| {
+        Texture::new(&TextureDesc {
+            dimension: Dimension::Tex2d,
+            width: s.width,
+            height: s.height,
+            depth_or_array: 1,
+            mips: s.mips,
+            format: s.format,
+            samples: 1,
+            swizzle,
+        })
+        .ok()
+    };
+    let (from, to) = (make(Swizzle::SW_4KB_S)?, make(Swizzle::SW_4KB_D)?);
+    if from.size != to.size || from.alignment != to.alignment {
+        return None;
+    }
+    let layout = &from.planes.first()?.layout;
+    let element_log2 = layout.desc.element_bytes.trailing_zeros();
+    if !matches!(element_log2, 3 | 4) {
+        return None;
+    }
+    Some(Permuted {
+        vk_format,
+        typeless,
+        mips: u32::try_from(layout.mips.len()).ok()?,
+        size: from.size,
+        alignment: from.alignment,
+        element_log2,
+    })
+}
+
+/// Where element slot `slot` of a 256-byte micro-block of `SW_4KB_S` lies in
+/// the same micro-block of `SW_4KB_D` (`element_log2` 3: 32 slots, 4: 16).
+/// The shader (`tex_permute.rs`) computes the same.
+pub fn s_to_d_slot(slot: u32, element_log2: u32) -> u32 {
+    if element_log2 == 3 {
+        (slot & 3) | ((slot >> 3) & 1) << 2 | ((slot >> 4) & 1) << 3 | ((slot >> 2) & 1) << 4
+    } else {
+        ((slot >> 2) & 1) | (slot & 1) << 1 | ((slot >> 3) & 1) << 2 | ((slot >> 1) & 1) << 3
+    }
+}
+
+/// [`s_to_d_slot`] on a byte offset (an element's first byte).
+pub fn s_to_d_offset(offset: u64, element_log2: u32) -> u64 {
+    let slot = ((offset & 255) >> element_log2) as u32;
+    (offset & !255) | u64::from(s_to_d_slot(slot, element_log2)) << element_log2
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,5 +431,49 @@ mod tests {
         let t = Texture::new(&TextureDesc { dimension: Dimension::Tex2d, width: 1024, height: 1024,
             depth_or_array: 1, mips: 0, format: 71, samples: 1, swizzle: Swizzle::SW_64KB_D }).unwrap();
         assert_eq!(p.size, t.size);
+    }
+
+    #[test]
+    fn s_to_d_slots_are_the_probes_tables() {
+        let p8: Vec<u32> = (0..32).map(|s| s_to_d_slot(s, 3)).collect();
+        assert_eq!(p8, [0, 1, 2, 3, 16, 17, 18, 19, 4, 5, 6, 7, 20, 21, 22, 23, 8, 9, 10, 11, 24, 25, 26, 27, 12, 13, 14, 15, 28, 29, 30, 31]);
+        let p16: Vec<u32> = (0..16).map(|s| s_to_d_slot(s, 4)).collect();
+        assert_eq!(p16, [0, 2, 8, 10, 1, 3, 9, 11, 4, 6, 12, 14, 5, 7, 13, 15]);
+    }
+
+    #[test]
+    fn s_to_d_offset_matches_the_layouts() {
+        use crate::texture::{Desc, Layout};
+        for (format, log2) in [(71u32, 3u32), (98, 4)] {
+            for (w, h) in [(64u32, 64u32), (1000, 600), (4096, 1024), (8, 8)] {
+                let t = |swizzle| {
+                    Texture::new(&TextureDesc { dimension: Dimension::Tex2d, width: w, height: h, depth_or_array: 1,
+                        mips: 0, format, samples: 1, swizzle }).unwrap()
+                };
+                let (s, d) = (t(Swizzle::SW_4KB_S), t(Swizzle::SW_4KB_D));
+                let (ls, ld): (&Layout, &Layout) = (&s.planes[0].layout, &d.planes[0].layout);
+                let _: &Desc = &ls.desc;
+                for (mip, m) in ls.mips.iter().enumerate() {
+                    for y in 0..m.height {
+                        for x in 0..m.width {
+                            let os = ls.offset(mip as u32, x, y, 0).unwrap();
+                            let od = ld.offset(mip as u32, x, y, 0).unwrap();
+                            assert_eq!(s_to_d_offset(os, log2), od, "{format} {w}x{h} mip {mip} ({x},{y})");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pick_permuted_takes_mode_5_and_default() {
+        let p = pick_permuted(&shape(0x105, 71, 1024, 1024)).unwrap();
+        assert_eq!(p.element_log2, 3);
+        assert!(pick_permuted(&shape(0, 98, 512, 256)).is_some());
+        assert!(pick_permuted(&shape(0x10a, 71, 1024, 1024)).is_none());
+        assert!(permute_candidate(&words(0x105, 71)));
+        assert!(permute_candidate(&words(0, 71)));
+        assert!(!permute_candidate(&words(0x10a, 71)));
     }
 }
