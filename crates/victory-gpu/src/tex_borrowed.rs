@@ -203,6 +203,13 @@ pub(crate) fn known(address: u64, desc: &[u32; 14]) -> bool {
     crate::tex_in_place::known(address, desc) || crate::tex_permute::known(address, desc)
 }
 
+/// Title memory shows other pages: images over the mirror already show
+/// them (counted), permuted ones are permuted again. Nothing is let go.
+pub(crate) fn remapped(start: u64, len: u64) {
+    crate::tex_in_place::kept(start, len);
+    crate::tex_permute::dirty(start, start.saturating_add(len));
+}
+
 /// Told writes and remaps of title memory: counted for both, and the
 /// permuted images' pages there made due.
 pub(crate) fn told(start: u64, end: u64) {

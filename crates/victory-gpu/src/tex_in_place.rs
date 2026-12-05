@@ -38,6 +38,7 @@ pub(crate) enum Gone {
     /// The card's writes there landed (`watch::card_wrote`, origin `Gpu`).
     Landed = 3,
     /// The title freed, decommitted or protected its memory.
+    #[allow(dead_code)]
     Freed = 4,
 }
 
@@ -74,6 +75,7 @@ static GONE: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 pub(crate) static IN_PLACE_COPIED: AtomicU64 = AtomicU64::new(0);
 static SKIPPED: AtomicU64 = AtomicU64::new(0);
 static COVERED: AtomicU64 = AtomicU64::new(0);
+static KEPT: AtomicU64 = AtomicU64::new(0);
 static RELEASED: AtomicU64 = AtomicU64::new(0);
 
 /// Whether `VICTORY_TEX_IN_PLACE=1` and nothing forbids it.
@@ -412,6 +414,16 @@ pub(crate) fn covered(start: u64, end: u64) {
     COVERED.fetch_add(bytes, Relaxed);
 }
 
+/// Live in-place textures a remap touched (they show the new pages already).
+pub(crate) fn kept(start: u64, len: u64) {
+    if !any() || crate::queuestats::level() == 0 {
+        return;
+    }
+    let end = start.saturating_add(len);
+    let n = LIVE.lock().unwrap_or_else(|e| e.into_inner()).range(..end).filter(|&(_, &e)| e > start).count();
+    KEPT.fetch_add(n as u64, Relaxed);
+}
+
 /// A slot was kept out of the texture queue because it shows one.
 pub(crate) fn skipped() {
     SKIPPED.fetch_add(1, Relaxed);
@@ -443,6 +455,7 @@ pub(crate) fn line(frames: f64) {
         gone_freed = g[4],
         in_place_copied = IN_PLACE_COPIED.load(Relaxed),
         covered_mb = crate::two(COVERED.swap(0, Relaxed) as f64 / 1e6 / frames),
+        kept_remapped = KEPT.swap(0, Relaxed),
         skipped_slots = crate::two(SKIPPED.swap(0, Relaxed) as f64 / frames),
         released = RELEASED.swap(0, Relaxed),
         "tex_in_place"
