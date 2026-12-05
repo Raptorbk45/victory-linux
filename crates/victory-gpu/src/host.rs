@@ -8438,6 +8438,7 @@ impl Meter {
             crate::texture::work::line(frames);
             crate::ahead_work::line();
             crate::defer_views::line();
+            crate::texture::stage_ahead::line(frames);
             {
                 let [own, asking, all] = [0, 1, 2].map(|i| {
                     crate::texture::REFRESH_WAITS[i].swap(0, Ordering::Relaxed) as f64

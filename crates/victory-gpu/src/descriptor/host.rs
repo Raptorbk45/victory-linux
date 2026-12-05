@@ -786,6 +786,7 @@ pub(crate) fn texture_writes(mut ranges: Vec<(u64, u64)>, writer: &'static str) 
     });
     for &(start, end) in &ranges {
         crate::tex_borrowed::told(start, end);
+        crate::texture::stage_ahead::changed(start, end);
         if trace.is_some_and(|at| start <= at && at < end) {
             tracing::info!(writer, start, end, "texture content written");
         }
@@ -865,6 +866,7 @@ pub(crate) fn remapped_by(at: usize, len: usize, origin: crate::texture::work::O
     const MOST: usize = 1 << 15;
     let (start, end) = (at as u64, at.saturating_add(len) as u64);
     crate::tex_borrowed::told(start, end);
+    crate::texture::stage_ahead::changed(start, end);
     if origin == crate::texture::work::Origin::Gpu {
         crate::tex_borrowed::let_go(start, end - start, crate::tex_in_place::Gone::Landed);
     }

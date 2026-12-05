@@ -19,6 +19,7 @@ pub(crate) mod action_memory;
 pub(crate) mod ahead;
 pub(crate) mod ledger;
 pub(crate) mod relook;
+pub(crate) mod stage_ahead;
 pub(crate) mod streamed;
 pub(crate) mod work;
 
@@ -96,6 +97,11 @@ pub(crate) struct Staging {
     /// counted (`stats: send`).
     made: crate::clock::Instant,
     timed: std::sync::atomic::AtomicBool,
+    /// Where its read by threads of ours is ([`stage_ahead`]), and what
+    /// was noted before it: the write watch's asking, the change log's
+    /// number.
+    ahead: std::sync::atomic::AtomicU8,
+    ahead_marks: [std::sync::atomic::AtomicU64; 2],
 }
 
 /// What a texture's staging buffer holds: the hash of the memory detiled
@@ -1292,6 +1298,9 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
         };
         staging.expected.store(there, Relaxed);
     }
+    if picking.is_some() {
+        stage_ahead::offer(&staging);
+    }
     // At submission time, `staging.refresh()` runs first (in parallel via
     // `Batch::refresh_front` or `Batch::refresh_textures`), and only then does
     // `PreludeUpload::finish_refresh` decide whether the list's prelude must
@@ -1881,6 +1890,9 @@ impl Staging {
     /// is) for the check of a later submission. Unset, the same as `refresh`.
     pub(crate) fn refresh_or_defer(&self) {
         use std::sync::atomic::Ordering::{Acquire, Relaxed};
+        if stage_ahead::on() && stage_ahead::taken(self) {
+            return;
+        }
         let budget = streamed::refresh_budget();
         if let Some(budget) = budget.filter(|&b| b > 0) {
             let eligible = self.uploaded.load(Acquire)
@@ -2675,6 +2687,8 @@ fn staging(
         bake_source: std::sync::atomic::AtomicBool::new(false),
         made: crate::clock::Instant::now(),
         timed: std::sync::atomic::AtomicBool::new(false),
+        ahead: std::sync::atomic::AtomicU8::new(stage_ahead::NONE),
+        ahead_marks: Default::default(),
     });
     map.insert(resource as usize, s.clone());
     Some(s)

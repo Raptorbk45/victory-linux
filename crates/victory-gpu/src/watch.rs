@@ -1016,6 +1016,23 @@ fn ask_run(
 /// kernel just reported. `None` if the memory is not write-watched (nor,
 /// with `guarded`, view memory, which is then guarded).
 pub(crate) fn writes(start: usize, end: usize, guarded: bool) -> Option<(u64, Vec<(usize, u64)>)> {
+    writes_guarding(start, end, guarded, true)
+}
+
+/// [`writes`] for a reader that guards nothing anew
+/// (`crate::texture::stage_ahead`): memory the kernel watches, or view
+/// memory whose blocks are all read-only and noted ([`guarded_clean`]).
+/// `None` for any other memory.
+pub(crate) fn tracked(start: usize, end: usize) -> Option<(u64, Vec<(usize, u64)>)> {
+    writes_guarding(start, end, guarded_clean(start, end), false)
+}
+
+fn writes_guarding(
+    start: usize,
+    end: usize,
+    guarded: bool,
+    may_guard: bool,
+) -> Option<(u64, Vec<(usize, u64)>)> {
     let (first, last) = (start / PAGE, end.div_ceil(PAGE));
     // Asked ahead with the submission's other ranges: the journal has it.
     // (The standing number changes only with the journal held alone, so its
@@ -1074,7 +1091,7 @@ pub(crate) fn writes(start: usize, end: usize, guarded: bool) -> Option<(u64, Ve
         Some(pages) => pages,
         None => {
             guards_asked = true;
-            if !guarded {
+            if !guarded || !may_guard {
                 return None;
             }
             #[cfg(feature = "diagnostics")]
