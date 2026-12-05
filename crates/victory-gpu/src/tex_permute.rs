@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use victory_formats::in_place::{self, Permuted};
@@ -22,20 +22,40 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::Interface;
 
-use crate::tex_borrowed::{self as b, Owned};
+use crate::tex_borrowed::{self as b};
 use crate::tex_in_place::Gone;
 
 /// The image, the buffer over the same bytes, and their heap.
 pub(crate) struct Image {
-    pub(crate) image: ID3D12Resource,
+    image: Option<ID3D12Resource>,
     pub(crate) buffer: ID3D12Resource,
     _heap: ID3D12Heap,
     vk_image: u64,
-    #[allow(dead_code)]
     va: u64,
     pub(crate) start: u64,
     pub(crate) len: u64,
     pub(crate) element_log2: u32,
+    dead: AtomicBool,
+}
+
+impl Image {
+    fn image(&self) -> &ID3D12Resource {
+        self.image.as_ref().expect("permuted image")
+    }
+}
+
+impl Drop for Image {
+    fn drop(&mut self) {
+        if trace() {
+            tracing::info!(target: "victory_gpu::tex_permute", address = self.start, va = format_args!("{:#x}", self.va), bytes = self.len, "permuted heap freed");
+        }
+        drop(self.image.take());
+        if let Some(vk) = b::vk() {
+            // SAFETY: ours; no slot, list or job names it (see `sweep`).
+            unsafe { (vk.destroy_image)(vk.device, self.vk_image, std::ptr::null()) };
+        }
+        // `buffer` and `_heap` drop after this: the memory goes last.
+    }
 }
 
 struct Entry {
@@ -53,6 +73,9 @@ enum Made {
 
 static MADE: Mutex<Option<HashMap<(u64, [u32; 14]), Made>>> = Mutex::new(None);
 static LIVE: Mutex<BTreeMap<u64, Arc<Image>>> = Mutex::new(BTreeMap::new());
+/// Images let go of whose slots, lists and jobs may still name them.
+static GRAVE: Mutex<Vec<Arc<Image>>> = Mutex::new(Vec::new());
+static GRAVE_BYTES: AtomicU64 = AtomicU64::new(0);
 /// made, later, refused (size, type, view, writer, heap), over cap, live.
 static COUNTS: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
 static GONE: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
@@ -256,6 +279,7 @@ pub(crate) fn record(host: &crate::host::HostList, list: &ID3D12GraphicsCommandL
     };
     let ready: Vec<(&Job, u64)> = jobs
         .iter()
+        .filter(|j| !j.image.dead.load(Relaxed))
         .filter_map(|j| match crate::um::gpu_at(j.image.start, j.image.len) {
             Some(va) => Some((j, va)),
             None => {
@@ -284,8 +308,8 @@ pub(crate) fn record(host: &crate::host::HostList, list: &ID3D12GraphicsCommandL
             seen.push(&j.image);
         }
     }
-    let to_buffer: Vec<_> = seen.iter().map(|i| alias(&i.image, &i.buffer)).collect();
-    let to_image: Vec<_> = seen.iter().map(|i| alias(&i.buffer, &i.image)).collect();
+    let to_buffer: Vec<_> = seen.iter().map(|i| alias(i.image(), &i.buffer)).collect();
+    let to_image: Vec<_> = seen.iter().map(|i| alias(&i.buffer, i.image())).collect();
     // SAFETY: an open list; the resources are kept by the list until it ran.
     unsafe {
         list.ResourceBarrier(&to_buffer);
@@ -297,7 +321,7 @@ pub(crate) fn record(host: &crate::host::HostList, list: &ID3D12GraphicsCommandL
             list.SetComputeRoot32BitConstants(0, RUN_WORDS, std::ptr::from_ref(&j.run).cast(), 0);
             let elements = j.run.bytes >> j.run.element_log2;
             list.Dispatch(elements.div_ceil(64), 1, 1);
-            host.keep(&j.image.image);
+            host.keep(j.image.image());
             host.keep(&j.image.buffer);
             DONE[0].fetch_add(u64::from(j.run.bytes / 4096), Relaxed);
             DONE[1].fetch_add(u64::from(j.run.bytes), Relaxed);
@@ -352,7 +376,7 @@ pub(crate) fn resource(address: u64, desc: &[u32; 14]) -> Option<ID3D12Resource>
     match map.get(&k) {
         Some(Made::Texture(e)) => {
             e.used.store(frame, Relaxed);
-            return Some(e.shared.image.clone());
+            return Some(e.shared.image().clone());
         }
         Some(Made::Refused) => return None,
         Some(Made::Later(at)) if *at == frame => return None,
@@ -370,7 +394,7 @@ pub(crate) fn resource(address: u64, desc: &[u32; 14]) -> Option<ID3D12Resource>
     }
     match make(address, &k.1) {
         Ok(shared) => {
-            let r = shared.image.clone();
+            let r = shared.image().clone();
             LIVE.lock().unwrap_or_else(|e| e.into_inner()).insert(shared.start, shared.clone());
             BYTES.fetch_add(shared.len, Relaxed);
             map.insert(
@@ -548,7 +572,7 @@ fn make(address: u64, desc: &[u32; 14]) -> Result<Arc<Image>, No> {
     crate::host::name(&image, || format!("title texture permuted {address:#x}"));
     crate::host::name(&buffer, || format!("title texture permuted buffer {address:#x}"));
     Ok(Arc::new(Image {
-        image,
+        image: Some(image),
         buffer,
         _heap: heap,
         vk_image: image_vk,
@@ -556,6 +580,7 @@ fn make(address: u64, desc: &[u32; 14]) -> Result<Arc<Image>, No> {
         start: address,
         len: size,
         element_log2,
+        dead: AtomicBool::new(false),
     }))
 }
 
@@ -565,11 +590,30 @@ fn unlive(image: &Image) {
     COUNTS[8].fetch_sub(1, Relaxed);
 }
 
+fn grave_ready(strong: usize, refs: u32) -> bool {
+    strong == 1 && refs == 1
+}
+
+fn sweep() {
+    let ready: Vec<Arc<Image>> = {
+        let mut grave = GRAVE.lock().unwrap_or_else(|e| e.into_inner());
+        let (ready, keep) = std::mem::take(&mut *grave)
+            .into_iter()
+            .partition(|i| grave_ready(Arc::strong_count(i), b::refs(i.image())));
+        *grave = keep;
+        ready
+    };
+    for i in ready {
+        GRAVE_BYTES.fetch_sub(i.len, Relaxed);
+        RELEASED.fetch_add(1, Relaxed);
+        crate::host::retire(i); // BURY_LAG after the newest submission
+    }
+}
+
 fn retire(e: Entry) {
-    let image = e.shared;
-    crate::host::retire(Owned(Some(image.image.clone()), image.vk_image));
-    crate::host::retire_resource(image.buffer.clone());
-    RELEASED.fetch_add(1, Relaxed);
+    e.shared.dead.store(true, Relaxed);
+    GRAVE_BYTES.fetch_add(e.shared.len, Relaxed);
+    GRAVE.lock().unwrap_or_else(|e| e.into_inner()).push(e.shared);
 }
 
 const IDLE_FRAMES: u64 = 600;
@@ -577,6 +621,7 @@ const IDLE_FRAMES: u64 = 600;
 /// Lets go of permuted textures no slot shows and none used lately
 /// (called with the idle sweep, `resource::let_go_idle`).
 pub(crate) fn let_go_idle() {
+    sweep();
     if !on() || !any() {
         return;
     }
@@ -586,7 +631,7 @@ pub(crate) fn let_go_idle() {
         let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
         let Some(map) = made.as_mut() else { return };
         map.retain(|_, v| match v {
-            Made::Texture(e) if now.saturating_sub(e.used.load(Relaxed)) > IDLE_FRAMES && b::refs(&e.shared.image) == 1 => {
+            Made::Texture(e) if now.saturating_sub(e.used.load(Relaxed)) > IDLE_FRAMES && b::refs(e.shared.image()) == 1 => {
                 if let Made::Texture(e) = std::mem::replace(v, Made::Refused) {
                     gone.push(*e);
                 }
@@ -655,6 +700,7 @@ pub(crate) fn skipped() {
 const FULL_BYTES_A_CALL: u64 = 64 << 20;
 
 pub(crate) fn tick() {
+    sweep();
     let every = full_every();
     if every == 0 || !any() {
         return;
@@ -719,3 +765,20 @@ pub(crate) fn line(frames: f64) {
     );
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::grave_ready;
+
+    #[test]
+    fn grave_waits_for_external_image_references() {
+        assert!(grave_ready(1, 1));
+        assert!(!grave_ready(2, 1), "a queued job still holds it");
+        assert!(!grave_ready(1, 2), "a slot still shows it");
+    }
+
+    #[test]
+    fn grave_releases_through_the_bury_queue() {
+        assert!(crate::host::BURY_LAG > 0, "the release waits for submissions");
+    }
+}

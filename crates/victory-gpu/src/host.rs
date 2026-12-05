@@ -406,7 +406,7 @@ fn newest_submission() -> u64 {
 /// page faults in memory nothing of ours named any more, at no command in
 /// particular. Objects let go while nothing runs wait as well: lists recorded
 /// and not yet sent may name them.
-const BURY_LAG: u64 = 128;
+pub(crate) const BURY_LAG: u64 = 128;
 
 /// Drops what waited for submissions up to `finished` ([`BURY_LAG`]). The
 /// numbers come in order, but for threads that overtake each other: one of
