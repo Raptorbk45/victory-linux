@@ -134,7 +134,7 @@ fn make(vk: &Vk, case: &Case, bc: &Bc, tiled: &[u8], out_size: u64, spv: &[u8], 
         let (staging, staging_mem) = host_buffer(vk, tiled.len() as u64)?;
         host_write(vk, staging, staging_mem, tiled);
         let (out, out_mem) = vk.buffer(out_size, vk::BufferUsageFlags::STORAGE_BUFFER,
-            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_CACHED,
+            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
             vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT)?;
         let (pool, cmd) = commands(vk)?;
         vk.device.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default()
@@ -307,6 +307,109 @@ fn decode(vk: &Vk, case: &Case, bc: &Bc, l: &Layout) -> Result<(), String> {
     Ok(())
 }
 
+
+fn control(vk: &Vk, case: &Case, bc: &Bc, l: &Layout) -> Result<(), String> {
+    if bc.name == "BC7" { return Ok(()); }
+    let (linear, _tiled, expect) = solid(case, l, bc);
+    let mut out_size = 0u64;
+    let mut bases = Vec::new();
+    for m in &l.mips { bases.push((out_size / 4) as u32); out_size += u64::from(m.width) * u64::from(m.height) * 4; }
+    unsafe {
+        let info = vk::ImageCreateInfo::default()
+            .image_type(vk::ImageType::TYPE_2D).format(bc.vk)
+            .extent(vk::Extent3D { width: case.w, height: case.h, depth: 1 })
+            .mip_levels(l.mips.len() as u32).array_layers(1)
+            .samples(vk::SampleCountFlags::TYPE_1).tiling(vk::ImageTiling::OPTIMAL)
+            .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE).initial_layout(vk::ImageLayout::UNDEFINED);
+        let image = vk.device.create_image(&info, None).map_err(|e| format!("{e}"))?;
+        let req = vk.device.get_image_memory_requirements(image);
+        let ty = vk.memory_type(req.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL).ok_or("control mem")?;
+        let memory = vk.device.allocate_memory(&vk::MemoryAllocateInfo::default().allocation_size(req.size).memory_type_index(ty), None).map_err(|e| format!("{e}"))?;
+        vk.device.bind_image_memory(image, memory, 0).map_err(|e| format!("{e}"))?;
+        let total: u64 = linear.iter().map(|m| m.len() as u64).sum();
+        let (staging, staging_mem) = host_buffer(vk, total)?;
+        host_write(vk, staging, staging_mem, &linear.concat());
+        let (out, out_mem) = vk.buffer(out_size, vk::BufferUsageFlags::STORAGE_BUFFER,
+            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT)?;
+        let (pool, cmd) = commands(vk)?;
+        vk.device.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT)).map_err(|e| format!("{e}"))?;
+        let bar = vk::ImageMemoryBarrier::default()
+            .old_layout(vk::ImageLayout::UNDEFINED).new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+            .src_access_mask(vk::AccessFlags::empty()).dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+            .image(image).subresource_range(vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).base_mip_level(0).level_count(l.mips.len() as u32));
+        vk.device.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::TOP_OF_PIPE, vk::PipelineStageFlags::TRANSFER, vk::DependencyFlags::empty(), &[], &[], &[bar]);
+        let mut offset = 0u64;
+        let mut copies = Vec::new();
+        for (mip, m) in l.mips.iter().enumerate() {
+            let tw = (case.w >> mip).max(1); let th = (case.h >> mip).max(1);
+            copies.push(vk::BufferImageCopy::default().buffer_offset(offset)
+                .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).mip_level(mip as u32).layer_count(1))
+                .image_extent(vk::Extent3D { width: tw, height: th, depth: 1 }));
+            offset += (m.width * m.height * bc.eb) as u64;
+        }
+        vk.device.cmd_copy_buffer_to_image(cmd, staging, image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &copies);
+        let bar = vk::ImageMemoryBarrier::default()
+            .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL).new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+            .src_access_mask(vk::AccessFlags::TRANSFER_WRITE).dst_access_mask(vk::AccessFlags::SHADER_READ)
+            .image(image).subresource_range(vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).base_mip_level(0).level_count(l.mips.len() as u32));
+        vk.device.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::COMPUTE_SHADER, vk::DependencyFlags::empty(), &[], &[], &[bar]);
+        vk.device.end_command_buffer(cmd).map_err(|e| format!("{e}"))?;
+        submit_wait(vk, cmd)?;
+        // Same decode pipeline and comparison as the forced image.
+        let set_layout = descriptor_layout(vk)?;
+        let pipe_layout = vk.device.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&[set_layout])
+            .push_constant_ranges(&[vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::COMPUTE).offset(0).size(24)]), None).map_err(|e| format!("{e}"))?;
+        let module = shader(vk, include_bytes!(concat!(env!("OUT_DIR"), "/bc_decode.spv")))?;
+        let pipe = vk.device.create_compute_pipelines(vk::PipelineCache::null(), &[vk::ComputePipelineCreateInfo::default()
+            .stage(vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::COMPUTE).module(module).name(c"main")).layout(pipe_layout)], None)
+            .map_err(|(_, e)| format!("{e}"))?[0];
+        let desc_pool = vk.device.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().max_sets(1).pool_sizes(&[
+            vk::DescriptorPoolSize::default().ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER).descriptor_count(1),
+            vk::DescriptorPoolSize::default().ty(vk::DescriptorType::STORAGE_BUFFER).descriptor_count(1)]), None).map_err(|e| format!("{e}"))?;
+        let set = vk.device.allocate_descriptor_sets(&vk::DescriptorSetAllocateInfo::default().descriptor_pool(desc_pool).set_layouts(&[set_layout])).map_err(|e| format!("{e}"))?[0];
+        let view = vk.device.create_image_view(&vk::ImageViewCreateInfo::default().image(image).view_type(vk::ImageViewType::TYPE_2D).format(bc.vk)
+            .subresource_range(vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).base_mip_level(0).level_count(l.mips.len() as u32)), None).map_err(|e| format!("{e}"))?;
+        let sampler = vk.device.create_sampler(&vk::SamplerCreateInfo::default().mag_filter(vk::Filter::NEAREST).min_filter(vk::Filter::NEAREST), None).map_err(|e| format!("{e}"))?;
+        let ii = [vk::DescriptorImageInfo::default().image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL).image_view(view).sampler(sampler)];
+        let bi = [vk::DescriptorBufferInfo::default().buffer(out).range(vk::WHOLE_SIZE)];
+        let writes = [vk::WriteDescriptorSet::default().dst_set(set).dst_binding(0).descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(&ii),
+            vk::WriteDescriptorSet::default().dst_set(set).dst_binding(1).descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&bi)];
+        vk.device.update_descriptor_sets(&writes, &[]);
+        vk.device.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT)).map_err(|e| format!("{e}"))?;
+        vk.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipe);
+        vk.device.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::COMPUTE, pipe_layout, 0, &[set], &[]);
+        for (mip, m) in l.mips.iter().enumerate() {
+            let tw = (case.w >> mip).max(1); let th = (case.h >> mip).max(1);
+            let pc = [m.width, m.height, tw, th, mip as u32, bases[mip]];
+            vk.device.cmd_push_constants(cmd, pipe_layout, vk::ShaderStageFlags::COMPUTE, 0, std::slice::from_raw_parts(pc.as_ptr().cast(), 24));
+            vk.device.cmd_dispatch(cmd, (m.width + 7) / 8, (m.height + 7) / 8, 1);
+            barrier_memory(vk, cmd, vk::AccessFlags::SHADER_WRITE, vk::AccessFlags::SHADER_READ, vk::PipelineStageFlags::COMPUTE_SHADER, vk::PipelineStageFlags::COMPUTE_SHADER);
+        }
+        barrier_memory(vk, cmd, vk::AccessFlags::SHADER_WRITE, vk::AccessFlags::HOST_READ, vk::PipelineStageFlags::COMPUTE_SHADER, vk::PipelineStageFlags::HOST);
+        vk.device.end_command_buffer(cmd).map_err(|e| format!("{e}"))?;
+        submit_wait(vk, cmd)?;
+        let data = std::slice::from_raw_parts(vk.device.map_memory(out_mem, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()).map_err(|e| format!("{e}"))? as *const u8, out_size as usize).to_vec();
+        vk.device.unmap_memory(out_mem);
+        for (mip, m) in l.mips.iter().enumerate() {
+            let b = bases[mip] as usize * 4;
+            for (i, want) in expect[mip].iter().enumerate() {
+                let got = u32::from_le_bytes(data[b + i*4..b+i*4+4].try_into().unwrap());
+                if got != *want { let bx = i as u32 % m.width; let by = i as u32 / m.width; return Err(format!("control {} {} mip={mip} bx={bx} by={by} expected={:#010x} got={:#010x}", case.id, bc.name, want, got)); }
+            }
+        }
+        vk.device.destroy_image_view(view, None); vk.device.destroy_sampler(sampler, None);
+        vk.device.destroy_pipeline(pipe, None); vk.device.destroy_pipeline_layout(pipe_layout, None); vk.device.destroy_shader_module(module, None);
+        vk.device.destroy_descriptor_pool(desc_pool, None); vk.device.destroy_descriptor_set_layout(set_layout, None);
+        vk.device.destroy_buffer(out, None); vk.device.free_memory(out_mem, None);
+        vk.device.destroy_buffer(staging, None); vk.device.free_memory(staging_mem, None);
+        vk.device.destroy_image(image, None); vk.device.free_memory(memory, None);
+        vk.device.destroy_command_pool(pool, None);
+    }
+    Ok(())
+}
+
 pub fn run(vk: &Vk) -> bool {
     let mut ok = true;
     for case in &CASES {
@@ -320,6 +423,13 @@ pub fn run(vk: &Vk) -> bool {
                 Ok(()) if bc.name != "BC7" => println!("S10BC decode {:<10} {}: OK", case.id, bc.name),
                 Ok(()) => {}
                 Err(e) => { ok = false; println!("{e}"); }
+            }
+            if std::env::var_os("INPLACE_CONTROL").is_some() {
+                match control(vk, case, bc, &l) {
+                    Ok(()) if bc.name != "BC7" => println!("S10BC control {:<10} {}: OK", case.id, bc.name),
+                    Ok(()) => {}
+                    Err(e) => println!("S10BC CONTROL FAIL {e}"),
+                }
             }
         }
     }

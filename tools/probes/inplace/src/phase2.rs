@@ -75,7 +75,7 @@ pub fn forced(vk: &Vk, case: &Case, eb: u32, format: vk::Format, flags: vk::Imag
         let (out, out_mem) = vk.buffer(
             out_size,
             vk::BufferUsageFlags::STORAGE_BUFFER,
-            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_CACHED,
+            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
             vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
         )?;
         let view = vk

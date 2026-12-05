@@ -121,7 +121,7 @@ fn one(vk: &Vk, case: &Case, eb: u32, sw: Swizzle, src: Src, measure: bool) -> R
         let (read, read_memory) = vk.buffer(
             dst_size,
             vk::BufferUsageFlags::TRANSFER_DST,
-            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_CACHED,
+            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
             vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
         )?;
         let (ubo, ubo_mem) = vk.buffer(

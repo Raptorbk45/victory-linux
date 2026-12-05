@@ -32,30 +32,49 @@ LAYOUT S10 c4096     offset=0 size=22413312 rowPitch=16384
 S10F  c4096      16B 64KB_D: OK (1398101 elements, 11 mips)
 SIZE  S10 c4096      8B driver=22413312 console=22413312 equal
 LAYOUT S10 c4096     offset=0 size=22413312 rowPitch=16384
-THROUGHPUT S10F c4096 16B read+write: 13.18 GB/s (1.697 ms per pass, 21.3 MiB)
+THROUGHPUT S10F c4096 16B read+write: 13.17 GB/s (1.699 ms per pass, 21.3 MiB)
 S10BC bytes c64        BC1: OK
 S10BC decode c64 BC1 mip=0 bx=1 by=0 expected=0x008585eb got=0x00000000
-S10BC bytes c64        BC3: OK
-S10BC decode c64 BC3 mip=0 bx=1 by=0 expected=0x008585eb got=0x00000000
-S10BC bytes c64        BC7: OK
-S10BC bytes c256       BC1: OK
-S10BC decode c256 BC1 mip=0 bx=1 by=0 expected=0x008585eb got=0x00000000
-S10BC bytes c256       BC3: OK
-S10BC decode c256 BC3 mip=0 bx=1 by=0 expected=0x008585eb got=0x00000000
-S10BC bytes c256       BC7: OK
-S10BC bytes c1024x512  BC1: OK
-S10BC decode c1024x512 BC1 mip=0 bx=1 by=0 expected=0x008585eb got=0x00000000
-S10BC bytes c1024x512  BC3: OK
-S10BC decode c1024x512 BC3 mip=0 bx=1 by=0 expected=0x008585eb got=0x00000000
-S10BC bytes c1024x512  BC7: OK
-S10BC bytes c1000x600  BC1: OK
-S10BC decode c1000x600 BC1 mip=0 bx=1 by=0 expected=0x008585eb got=0x00000000
-S10BC bytes c1000x600  BC3: OK
-S10BC decode c1000x600 BC3 mip=0 bx=1 by=0 expected=0x008585eb got=0x00000000
-S10BC bytes c1000x600  BC7: OK
-S10BC bytes c4096      BC1: OK
-S10BC decode c4096 BC1 mip=0 bx=1 by=0 expected=0x008585eb got=0x00000000
-S10BC bytes c4096      BC3: OK
-S10BC decode c4096 BC3 mip=0 bx=1 by=0 expected=0x008585eb got=0x00000000
-S10BC bytes c4096      BC7: OK
+S10BC CONTROL FAIL control c64 BC1 mip=0 bx=1 by=0 expected=0x008585eb got=0x00000000
+radv/amdgpu: The CS has been cancelled because the context is lost. This context is guilty of a hard recovery.
+radv: GPUVM fault detected at address 0x80010013f000.
+GCVM_L2_PROTECTION_FAULT_STATUS: 0x701031
+	 CLIENT_ID: (TCP) 0x8
+	 MORE_FAULTS: 1
+	 WALKER_ERROR: 0
+	 PERMISSION_FAULTS: 3
+	 MAPPING_ERROR: 0
+	 RW: 0
+submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+S10BC CONTROL FAIL submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+S10BC CONTROL FAIL submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+S10BC CONTROL FAIL submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+S10BC CONTROL FAIL submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+S10BC CONTROL FAIL submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+S10BC CONTROL FAIL submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+S10BC CONTROL FAIL submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+S10BC CONTROL FAIL submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+S10BC CONTROL FAIL submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
+submit: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>
 SUMMARY2 S10F=OK S10BC=FAIL

@@ -163,7 +163,7 @@ fn one(vk: &Vk, case: &Case, _s: &Support, measure: bool) -> Result<u64, String>
         let (out, out_mem) = vk.buffer(
             out_size,
             vk::BufferUsageFlags::STORAGE_BUFFER,
-            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_CACHED,
+            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
             vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
         )?;
         let view = vk
