@@ -540,7 +540,6 @@ pub(crate) fn skipped() {
 }
 
 /// The 1 s stats line (with `VICTORY_QUEUE_STATS`).
-#[allow(dead_code)]
 pub(crate) fn line(frames: f64) {
     if !on() || crate::queuestats::level() == 0 {
         return;
