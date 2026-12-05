@@ -676,6 +676,9 @@ extern "system" fn copy_page_mappings(
         });
     }
     let pages: u64 = gathered.iter().map(|&(_, _, len)| len / PAGE).sum();
+    crate::ahead_work::copy_pages(
+        gathered.iter().filter(|&&(_, from, _)| from != 0).map(|&(_, _, len)| len / PAGE).sum(),
+    );
     let shows: Vec<(usize, usize)> = gathered
         .iter()
         .filter(|&&(_, from, _)| from != 0)

@@ -16,6 +16,7 @@
 //! `present` (swap chain).
 
 #[cfg(windows)]
+pub mod ahead_work;
 mod ambient;
 #[cfg(windows)]
 mod bench;

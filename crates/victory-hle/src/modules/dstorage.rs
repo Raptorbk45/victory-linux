@@ -611,6 +611,22 @@ fn walls_request(request: &Request, result: &Result<(), HRESULT>, started: std::
     );
 }
 
+/// A request's file (its name, not the path) and offset, for
+/// `stats: ahead_work`.
+fn request_name(request: &Request) -> String {
+    if request.options & MEMORY_SOURCE != 0 {
+        return "memory".to_string();
+    }
+    let files = WALLS_FILES.lock().unwrap_or_else(|e| e.into_inner());
+    let source = request.source as usize;
+    let name = files
+        .iter()
+        .rev()
+        .find(|f| f.0 == source)
+        .map_or("?", |f| f.1.rsplit(['\\', '/']).next().unwrap_or(&f.1));
+    format!("{name}@{:x}", request.offset)
+}
+
 /// The streaming log (`VICTORY_DSTORAGE_LOG=<file>`): a line for every
 /// request (`R`: queue, number, file, offset, source bytes, destination
 /// bytes, options, when enqueued, submitted, started, done, result), every
@@ -708,6 +724,9 @@ fn work(scheduler: &'static Scheduler) {
         reading.end();
         walls_request(&job.request, &result, started);
         stream_log::request(&job, started, &result);
+        if result.is_ok() && victory_gpu::ahead_work::on() {
+            victory_gpu::ahead_work::streamed(u64::from(job.request.destination_size), || request_name(&job.request));
+        }
         if let Some(traced) = traced {
             traced.end(&job, &result);
         }

@@ -4056,6 +4056,11 @@ impl State {
         } else {
             host.materials.take(frame)
         };
+        if crate::ahead_work::on() {
+            for &(slot, _) in &wanted {
+                crate::ahead_work::used(slot);
+            }
+        }
         if !baking {
             host.wake_texture_stream(frame, room, &wanted);
         }
@@ -4699,10 +4704,11 @@ impl State {
                 crate::texture::staged(resource, there.is_none()).unwrap_or((0, true))
             });
             if !tabled {
-                crate::texture::work::uploaded(
-                    if ahead.is_some() { there.unwrap_or(bytes) } else { bytes },
-                    made_now,
-                );
+                let up = if ahead.is_some() { there.unwrap_or(bytes) } else { bytes };
+                crate::texture::work::uploaded(up, made_now);
+                if why_stats {
+                    crate::ahead_work::uploaded(index, up, why == crate::texture::work::Why::Remapped);
+                }
             }
             // Not all of it there: looked at again next frame, and from
             // then on as a slot with nothing new (a placed texture: until

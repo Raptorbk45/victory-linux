@@ -2514,6 +2514,9 @@ impl HostHeap {
         };
         slots.sort_unstable();
         slots.dedup();
+        if stats {
+            crate::ahead_work::remapped(&slots, |slot| self.tabled_lately(slot, frame));
+        }
         slots.retain(|&slot| !self.tabled_lately(slot, frame));
         let mut textures = self.textures.lock().unwrap_or_else(|e| e.into_inner());
         for &slot in &slots {
@@ -3072,6 +3075,7 @@ impl HostHeap {
         // Once per slot and frame: tables are read by every draw.
         if old != now | TABLED_READ {
             stamp.store(now | TABLED_READ, Relaxed);
+            crate::ahead_work::used(index);
             if self.queued.may(index) {
                 let mut textures = self.textures.lock().unwrap_or_else(|e| e.into_inner());
                 if textures.take_out(index) {
