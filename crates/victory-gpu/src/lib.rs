@@ -109,6 +109,8 @@ mod tdr;
 #[cfg(windows)]
 mod texback;
 #[cfg(windows)]
+mod tex_in_place;
+#[cfg(windows)]
 mod texlate;
 #[cfg(windows)]
 #[cfg(windows)]

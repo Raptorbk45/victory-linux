@@ -1848,7 +1848,6 @@ fn mirrored(chunk: usize) -> Option<(ID3D12Heap, ID3D12Resource, u64)> {
 /// offset of `start` in it (`crate::tex_in_place`): every page of the range
 /// is shown to the card (zeros or the title's page, never unmapped: the
 /// mirror is mapped whole when made and stays while the process lives).
-#[allow(dead_code)]
 pub(crate) fn heap_at(start: u64, len: u64) -> Option<(ID3D12Heap, u64)> {
     if cpu_ask(start, len, "texture in place") || REFUSED.load(Ordering::Acquire) || !covers(start, len) {
         return None;
@@ -1863,7 +1862,6 @@ pub(crate) fn heap_at(start: u64, len: u64) -> Option<(ID3D12Heap, u64)> {
 }
 
 /// A Vulkan entry point of the loader the title's device runs on.
-#[allow(dead_code)]
 pub(crate) fn vulkan_symbol<T: Copy>(name: &std::ffi::CStr) -> Option<T> {
     // SAFETY: loading a system library by name.
     let library = unsafe { LoadLibraryA(c"vulkan-1.dll".as_ptr().cast()) };
