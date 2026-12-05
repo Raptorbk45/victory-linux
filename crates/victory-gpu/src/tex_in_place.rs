@@ -49,6 +49,7 @@ struct Entry {
     _heap: ID3D12Heap,
     start: u64,
     len: u64,
+    serial: u64,
     /// Frame its view was last made into a slot (I-1c).
     used: AtomicU64,
 }
@@ -62,8 +63,28 @@ enum Made {
 }
 
 static MADE: Mutex<Option<HashMap<(u64, [u32; 14]), Made>>> = Mutex::new(None);
-/// Live in-place textures by start: end (for [`covered`] and [`let_go`]).
-static LIVE: Mutex<BTreeMap<u64, u64>> = Mutex::new(BTreeMap::new());
+/// Live in-place textures by (start, serial): two keys may share an address.
+static LIVE: Mutex<BTreeMap<(u64, u64), u64>> = Mutex::new(BTreeMap::new());
+static SERIAL: AtomicU64 = AtomicU64::new(0);
+/// The longest live image: a range query starts this far below.
+static LONGEST: AtomicU64 = AtomicU64::new(0);
+
+fn overlapping_from<'a>(
+    live: &'a BTreeMap<(u64, u64), u64>,
+    start: u64,
+    end: u64,
+    longest: u64,
+) -> impl Iterator<Item = (u64, u64, u64)> + 'a {
+    let from = start.saturating_sub(longest);
+    live.range((from, 0)..(end, 0))
+        .map(|(&(s, serial), &e)| (s, serial, e))
+        .filter(move |&(_, _, e)| e > start)
+}
+
+fn overlapping<'a>(live: &'a BTreeMap<(u64, u64), u64>, start: u64, end: u64)
+    -> impl Iterator<Item = (u64, u64, u64)> + 'a {
+    overlapping_from(live, start, end, LONGEST.load(Relaxed))
+}
 /// made, later, refused (size, align, type, view), given up (view), over cap,
 /// refused (writer), live.
 static COUNTS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
@@ -182,7 +203,8 @@ pub(crate) fn resource(address: u64, desc: &[u32; 14]) -> Option<ID3D12Resource>
     match make(address, &k.1) {
         Ok(e) => {
             let r = e.resource.clone();
-            LIVE.lock().unwrap_or_else(|e| e.into_inner()).insert(e.start, e.start + e.len);
+            LIVE.lock().unwrap_or_else(|e| e.into_inner()).insert((e.start, e.serial), e.start + e.len);
+            LONGEST.fetch_max(e.len, Relaxed);
             e.used.store(frame, Relaxed);
             map.insert(k, Made::Texture(Box::new(e)));
             COUNTS[0].fetch_add(1, Relaxed);
@@ -317,11 +339,19 @@ fn make(address: u64, desc: &[u32; 14]) -> Result<Entry, No> {
     let resource = unsafe { ID3D12Resource::from_raw(out) };
     crate::host::name(&resource, || format!("title texture in place {address:#x} {mode:?}"));
     crate::um::heat(address, size);
-    Ok(Entry { resource, image, _heap: heap, start: address, len: size, used: AtomicU64::new(0) })
+    Ok(Entry {
+        resource,
+        image,
+        _heap: heap,
+        start: address,
+        len: size,
+        serial: SERIAL.fetch_add(1, Relaxed),
+        used: AtomicU64::new(0),
+    })
 }
 
 fn unlive(e: &Entry) {
-    LIVE.lock().unwrap_or_else(|e| e.into_inner()).remove(&e.start);
+    LIVE.lock().unwrap_or_else(|e| e.into_inner()).remove(&(e.start, e.serial));
     COUNTS[9].fetch_sub(1, Relaxed);
 }
 
@@ -374,7 +404,7 @@ pub(crate) fn let_go(start: u64, len: u64, why: Gone) {
     let end = start.saturating_add(len);
     let hit: Vec<u64> = {
         let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
-        live.range(..end).filter(|&(_, &e)| e > start).map(|(&s, _)| s).collect()
+        overlapping(&live, start, end).map(|(_, serial, _)| serial).collect()
     };
     if hit.is_empty() {
         return;
@@ -384,7 +414,7 @@ pub(crate) fn let_go(start: u64, len: u64, why: Gone) {
         let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(map) = made.as_mut() {
             for v in map.values_mut() {
-                if matches!(v, Made::Texture(e) if hit.contains(&e.start))
+                if matches!(v, Made::Texture(e) if hit.contains(&e.serial))
                     && let Made::Texture(e) = std::mem::replace(v, Made::Refused)
                 {
                     gone.push(*e);
@@ -421,11 +451,7 @@ pub(crate) fn covered(start: u64, end: u64) {
         return;
     }
     let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
-    let bytes: u64 = live
-        .range(..end)
-        .filter(|&(_, &e)| e > start)
-        .map(|(&s, &e)| e.min(end) - s.max(start))
-        .sum();
+    let bytes: u64 = overlapping(&live, start, end).map(|(s, _, e)| e.min(end) - s.max(start)).sum();
     COVERED.fetch_add(bytes, Relaxed);
 }
 
@@ -435,7 +461,10 @@ pub(crate) fn kept(start: u64, len: u64) {
         return;
     }
     let end = start.saturating_add(len);
-    let n = LIVE.lock().unwrap_or_else(|e| e.into_inner()).range(..end).filter(|&(_, &e)| e > start).count();
+    let n = {
+        let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+        overlapping(&live, start, end).count()
+    };
     KEPT.fetch_add(n as u64, Relaxed);
 }
 
@@ -449,7 +478,10 @@ pub(crate) fn missed(at: u64, len: u64) {
         return;
     }
     let end = at.saturating_add(len);
-    let live = LIVE.lock().unwrap_or_else(|e| e.into_inner()).range(..end).any(|(_, &e)| e > at);
+    let live = {
+        let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+        overlapping(&live, at, end).next().is_some()
+    };
     if live {
         MISSED[missed_kind(true, false)].fetch_add(len, Relaxed);
         return;
@@ -501,7 +533,8 @@ pub(crate) fn line(frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{changed_overlap, missed_kind};
+    use super::{changed_overlap, missed_kind, overlapping_from};
+    use std::collections::BTreeMap;
 
     #[test]
     fn let_go_expires_only_the_changed_range() {
@@ -511,6 +544,20 @@ mod tests {
         assert_eq!(changed_overlap(100, 200, 100, 100), Some((100, 200)));
         assert_eq!(changed_overlap(100, 200, 180, 100), Some((180, 200)));
         assert_eq!(changed_overlap(100, 200, 120, 10), Some((120, 130)));
+    }
+
+    #[test]
+    fn overlapping_finds_two_live_textures_at_one_address() {
+        let mut live = BTreeMap::new();
+        live.insert((10, 1), 90);
+        live.insert((100, 1), 200);
+        live.insert((100, 2), 300);
+        live.insert((150, 3), 180);
+        let got: Vec<u64> = overlapping_from(&live, 120, 160, 200).map(|(_, s, _)| s).collect();
+        assert_eq!(got, [1, 2, 3]);
+        let got: Vec<u64> = overlapping_from(&live, 250, 260, 200).map(|(_, s, _)| s).collect();
+        assert_eq!(got, [2]);
+        assert_eq!(overlapping_from(&live, 0, 1000, 200).count(), 4);
     }
 
     #[test]

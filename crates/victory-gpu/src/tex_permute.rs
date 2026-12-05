@@ -35,6 +35,7 @@ pub(crate) struct Image {
     pub(crate) start: u64,
     pub(crate) len: u64,
     pub(crate) element_log2: u32,
+    serial: u64,
     dead: AtomicBool,
 }
 
@@ -72,7 +73,17 @@ enum Made {
 }
 
 static MADE: Mutex<Option<HashMap<(u64, [u32; 14]), Made>>> = Mutex::new(None);
-static LIVE: Mutex<BTreeMap<u64, Arc<Image>>> = Mutex::new(BTreeMap::new());
+/// Live images by (start, serial): two keys may share an address.
+static LIVE: Mutex<BTreeMap<(u64, u64), Arc<Image>>> = Mutex::new(BTreeMap::new());
+static SERIAL: AtomicU64 = AtomicU64::new(0);
+/// The longest live image: a range query starts this far below.
+static LONGEST: AtomicU64 = AtomicU64::new(0);
+
+fn overlapping<'a>(live: &'a BTreeMap<(u64, u64), Arc<Image>>, start: u64, end: u64)
+    -> impl Iterator<Item = &'a Arc<Image>> + 'a {
+    let from = start.saturating_sub(LONGEST.load(Relaxed));
+    live.range((from, 0)..(end, 0)).map(|(_, i)| i).filter(move |i| i.start + i.len > start)
+}
 /// Images let go of whose slots, lists and jobs may still name them.
 static GRAVE: Mutex<Vec<Arc<Image>>> = Mutex::new(Vec::new());
 static GRAVE_BYTES: AtomicU64 = AtomicU64::new(0);
@@ -267,7 +278,7 @@ pub(crate) fn dirty(start: u64, end: u64) {
     }
     let hit: Vec<Arc<Image>> = {
         let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
-        live.range(..end).filter(|(_, i)| i.start + i.len > start).map(|(_, i)| i.clone()).collect()
+        overlapping(&live, start, end).cloned().collect()
     };
     for image in hit {
         let from = start.max(image.start) - image.start;
@@ -420,7 +431,8 @@ pub(crate) fn resource(address: u64, desc: &[u32; 14]) -> Option<ID3D12Resource>
     match make(address, &k.1) {
         Ok(shared) => {
             let r = shared.image().clone();
-            LIVE.lock().unwrap_or_else(|e| e.into_inner()).insert(shared.start, shared.clone());
+            LIVE.lock().unwrap_or_else(|e| e.into_inner()).insert((shared.start, shared.serial), shared.clone());
+            LONGEST.fetch_max(shared.len, Relaxed);
             BYTES.fetch_add(shared.len, Relaxed);
             map.insert(
                 k,
@@ -605,12 +617,13 @@ fn make(address: u64, desc: &[u32; 14]) -> Result<Arc<Image>, No> {
         start: address,
         len: size,
         element_log2,
+        serial: SERIAL.fetch_add(1, Relaxed),
         dead: AtomicBool::new(false),
     }))
 }
 
 fn unlive(image: &Image) {
-    LIVE.lock().unwrap_or_else(|e| e.into_inner()).remove(&image.start);
+    LIVE.lock().unwrap_or_else(|e| e.into_inner()).remove(&(image.start, image.serial));
     BYTES.fetch_sub(image.len, Relaxed);
     COUNTS[8].fetch_sub(1, Relaxed);
 }
@@ -688,7 +701,7 @@ pub(crate) fn let_go(start: u64, len: u64, why: Gone) {
     let end = start.saturating_add(len);
     let hit: Vec<u64> = {
         let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
-        live.range(..end).filter(|(_, i)| i.start + i.len > start).map(|(&s, _)| s).collect()
+        overlapping(&live, start, end).map(|i| i.serial).collect()
     };
     if hit.is_empty() {
         return;
@@ -698,7 +711,7 @@ pub(crate) fn let_go(start: u64, len: u64, why: Gone) {
         let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(map) = made.as_mut() {
             for v in map.values_mut() {
-                if matches!(v, Made::Texture(e) if hit.contains(&e.shared.start))
+                if matches!(v, Made::Texture(e) if hit.contains(&e.shared.serial))
                     && let Made::Texture(e) = std::mem::replace(v, Made::Refused)
                 {
                     gone.push(*e);
