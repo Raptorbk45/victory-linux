@@ -154,6 +154,9 @@ defaults (below). Tested on a Ryzen 5 5600X (6C/12T), 32 GB DDR4, Radeon RX
 
 What was measured and what is still open:
 
+- [docs/drops-2026-12-05-night.md](docs/drops-2026-12-05-night.md): third
+  part: unattended runs, what the card really samples, and the defaults that
+  halve the long frames in the streaming bursts.
 - [docs/drops-2026-12-05.md](docs/drops-2026-12-05.md): second part: the
   submitting thread's time in a slow frame to the millisecond, what was built
   against it and did not move the frame, and the card reading the console's
@@ -186,7 +189,7 @@ shows `run.conf.default`'s values as the defaults, not these.
 | `VICTORY_FSR_HOST=1`, `VICTORY_UPSCALER=7` | Only with `./setup.sh fsr4` done: the PC's FSR 4 serves the title's own FidelityFX (720p to 1080p on Series S). Without it, upstream's default holds: the title's own upscaler (6) on Series S |
 | `VICTORY_BVH_BUILDER=0`, `VICTORY_BVH_HARDWARE=0` | No ray tracing |
 | `VICTORY_AMBIENT=constant:0.8` | A constant in place of the indirect light the title traces rays for. Unset, the program puts its own estimate from the frame there at 0.8 (`VICTORY_AMBIENT=0.8` for that one, `0` for the title's own output) |
-| `VICTORY_SPLIT=1`, `VICTORY_PAGES=1` | The split and the page mover |
+| `VICTORY_PAGES=0`, `VICTORY_LAZY_HIDDEN=1` | Title memory stays where it starts, and pages the card has not asked for are mapped hidden from it until it asks (with the hardware BVH off): half the address mappings in the title's streaming bursts. Over 6 runs against 4 of the cinematic at the start: time a frame in the bursts 57 → 46 ms, seconds with a frame over 100 ms 15 % → 8 %, seconds under 20 fps 11 → 6, median fps unchanged ([docs/drops-2026-12-05-night.md](docs/drops-2026-12-05-night.md)). `VICTORY_PAGES=1 VICTORY_SPLIT=1 VICTORY_LAZY_HIDDEN=0` is the old default |
 | `VICTORY_TITLE_CARD_MB` by the card | A quarter of the card's memory (3,072 MiB on a 12 GiB card, where it was measured), or the card less 12 GiB where that is more. Not set on a card under 10 GiB: the program's own rule, 1 GiB, holds there |
 | `VICTORY_LOD_SCALE=0.35`, `VICTORY_SMALL_CULL=2.5`, `VICTORY_VEHICLE_LOD_BIAS=0.5` | The title's LOD settings: fewer draws, more pop-in (`1`, `1` and `0` are the title's own) |
 | `VICTORY_LOW_SHADOWS=1024`, `VICTORY_SHADOW_CASCADES=2`, `VICTORY_WORLD_DIST_SCALE=0.45`, `VICTORY_LOW_VOLUMETRIC=1`, `VICTORY_VOLUMETRIC_QUALITY=2`, `VICTORY_TREE_QUALITY=2` | The title's engine settings, the "medium" of upstream pull request 211. An empty value (`VICTORY_LOW_SHADOWS=`) leaves one at the title's own |
