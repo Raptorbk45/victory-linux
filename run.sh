@@ -91,11 +91,12 @@ export VICTORY_BVH_BUILDER=1 VICTORY_BVH_IN_PLACE=1
 export CONSOLE=${CONSOLE:-series-s}
 export VICTORY_BVH_BUILDER=0 VICTORY_BVH_HARDWARE=0
 export VICTORY_OUTPUT=1920x1080 VICTORY_FRAME_INTERVAL_MS=0
-# Title memory stays where it starts (no page mover) and pages the card has
-# not asked for are bound hidden from it (VICTORY_LAZY_HIDDEN, which acts only
-# with VICTORY_BVH_HARDWARE=0): half the address mappings in the streaming
-# bursts, about 20 % less time in a slow frame (docs/drops-2026-12-05-night.md).
-export VICTORY_PAGES=0 VICTORY_LAZY_HIDDEN=1
+# Title memory stays where it starts (no page mover): each pool is one object,
+# so contiguous pages map in one call; a frame in the streaming bursts 56.2 ->
+# 47.6 ms (docs/drops-2026-12-05-night.md). VICTORY_LAZY_HIDDEN=1 is not a
+# default any more: it leaves the far world and car panels undrawn (upstream
+# #639, on RDNA 4), and our runs that had it on never checked the picture.
+export VICTORY_PAGES=0
 # The card's memory title memory may take: a quarter of the card (3,072 MiB on
 # the 12 GiB card this was measured on), or the card less 12 GiB where that
 # is more. A card under 10 GiB, or one whose size is not found, is left to

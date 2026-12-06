@@ -27,8 +27,17 @@ what it has not asked for. Together they halve the mapping calls in the bursts
 (about 7,300 → 3,200 a second) and the submitting thread's time applying the
 title's page mappings (about 20 → 12 ms a frame). Each alone, or either with
 `RADV_UM_DELAY_VA=1` instead of the other, gives less; adding
-`RADV_UM_DELAY_VA=1` to both gives nothing more. These are now `run.sh`'s
+`RADV_UM_DELAY_VA=1` to both gives nothing more. These were made `run.sh`'s
 defaults. Per-run numbers: `docs/data/drops-2026-12-05-night/runs-summary.txt`.
+
+**Later (6 December): `VICTORY_LAZY_HIDDEN=1` is no longer a default.** These
+runs measured frame times and checked the kernel log; none of them checked the
+picture. A tester of upstream
+[#639](https://github.com/lobomfz/VIctory-xmem/pull/639) (RX 9060 XT, Series X,
+driving the `downtown` route) found that with it the far world draws as a flat
+grey slab and the car loses its body panels, and one run of three crashed.
+Pages the card reads by addresses the host never sees stay hidden. Only
+`VICTORY_PAGES=0` stays on (bursts 56.2 → 47.6 ms on its own, one run).
 
 ## What the card really samples
 
